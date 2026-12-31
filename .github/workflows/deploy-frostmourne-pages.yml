@@ -105,10 +105,14 @@ jobs:
                       clone["id"] = new_id
                       clone["name"] = new_name
                       clone["ilvl"] = ilvl
-                      if icon: clone["icon"] = icon
-                      if min_dmg is not None: clone["minDmg"] = min_dmg
-                      if max_dmg is not None: clone["maxDmg"] = max_dmg
-                      if speed is not None: clone["weaponSpeed"] = speed
+                      if icon and "icon" in clone:
+                          clone["icon"] = icon
+                      if min_dmg is not None and "weaponDamageMin" in clone:
+                          clone["weaponDamageMin"] = min_dmg
+                      if max_dmg is not None and "weaponDamageMax" in clone:
+                          clone["weaponDamageMax"] = max_dmg
+                      if speed is not None and "weaponSpeed" in clone:
+                          clone["weaponSpeed"] = speed
                       st = list(clone.get("stats", [0]*40))
                       for idx, val in stats_map.items():
                           if idx < len(st):
@@ -118,10 +122,10 @@ jobs:
                       custom_entries[str(new_id)] = {
                           "name": new_name,
                           "ilvl": ilvl,
-                          "quality": clone.get("quality", 4),
-                          "minDmg": clone.get("minDmg", 0),
-                          "maxDmg": clone.get("maxDmg", 0),
-                          "speed": clone.get("weaponSpeed", 0),
+                          "quality": 5 if new_id in (231004, 230031, 250005) else 4,
+                          "minDmg": min_dmg or clone.get("weaponDamageMin", 0),
+                          "maxDmg": max_dmg or clone.get("weaponDamageMax", 0),
+                          "speed": speed or clone.get("weaponSpeed", 0),
                           "stats": st
                       }
                       stat_assigns = "\n".join(f"\t\tit.Stats[{idx}] = {float(val)}" for idx, val in stats_map.items())
@@ -192,16 +196,16 @@ jobs:
               with open("/tmp/fm_custom_entries.json", "w") as f:
                   json.dump(custom_entries, f)
 
-          # Register custom items cleanly in Go via a standalone init() file
+          # Register custom items in Go after items.go init() via zz_ prefix
           if os.path.isdir("sim/core/items") and go_init_lines:
-              with open("sim/core/items/frostmourne_items.go", "w") as f:
+              with open("sim/core/items/zz_frostmourne_items.go", "w") as f:
                   f.write("package items\n\nfunc init() {\n" + "\n".join(go_init_lines) + "\n}\n")
           EOF
 
       - name: Build Full WoWSims Site & WebAssembly via Makefile
         run: make
 
-      - name: Inject Custom Hover Tooltips & Glyph Text
+      - name: Inject Custom Hover Tooltips & Glyph of Quick Pain Name/Description
         run: |
           python3 - << 'EOF'
           import os, json
@@ -215,11 +219,17 @@ jobs:
                       p = os.path.join(root, fn)
                       with open(p, "r", errors="ignore") as f:
                           txt = f.read()
+                      changed = False
+                      if "Glyph of Shadow Word: Pain" in txt:
+                          txt = txt.replace("Glyph of Shadow Word: Pain", "Glyph of Quick Pain")
+                          changed = True
                       if "The periodic damage ticks of your Shadow Word: Pain spell restore" in txt:
                           txt = txt.replace(
                               "The periodic damage ticks of your Shadow Word: Pain spell restore 1% of your base mana.",
                               "[Frostmourne] Your Shadow Word: Pain periodic damage ticks now scale with your Spell Haste."
                           )
+                          changed = True
+                      if changed:
                           with open(p, "w") as f:
                               f.write(txt)
 
