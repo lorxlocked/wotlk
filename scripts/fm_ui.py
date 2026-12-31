@@ -62,7 +62,9 @@ tooltip_script = f"""
     padding: 0px 4px; margin-top: 2px; margin-bottom: 1px; max-width: 90px;
   }}
   body.fm-silent-swap .modal,
-  body.fm-silent-swap .modal-backdrop {{
+  body.fm-silent-swap .modal.show,
+  body.fm-silent-swap .modal-backdrop,
+  body.fm-silent-swap .selector-modal {{
     opacity: 0 !important;
     visibility: hidden !important;
     pointer-events: none !important;
@@ -211,22 +213,45 @@ tooltip_script = f"""
     return sel;
   }}
 
-  function closeOpenModal() {{
-    const closeBtn = document.querySelector('.modal.show .btn-close, .modal.show button[data-bs-dismiss="modal"]');
+  function finishSilentSwap() {{
+    const closeBtn = document.querySelector(
+      '.modal.show .modal-header button, .modal.show .btn-close, .modal.show button.close, .modal.show [aria-label="Close"]'
+    );
     if (closeBtn) closeBtn.click();
-    document.body.classList.remove('fm-silent-swap');
+    let checks = 0;
+    const waitClosed = setInterval(() => {{
+      checks++;
+      if (!document.querySelector('.modal.show') || checks > 20) {{
+        clearInterval(waitClosed);
+        internalFilterActive = false;
+        document.body.classList.remove('fm-silent-swap');
+      }}
+    }}, 30);
   }}
 
   function equipVariantInOpenModal(cid, itemName, silentClose) {{
     const findLink = () => document.querySelector(
       '.modal.show a[href*="item=' + cid + '"], .modal.show [data-wowhead*="item=' + cid + '"]'
     );
+
+    const clickAndFinish = (el) => {{
+      el.click();
+      const row = el.closest('li');
+      if (row) row.click();
+      internalFilterActive = false;
+      if (silentClose) {{
+        setTimeout(finishSilentSwap, 30);
+      }} else {{
+        setTimeout(updateUI, 40);
+      }}
+    }};
+
     const direct = findLink();
     if (direct) {{
-      direct.click();
-      if (silentClose) setTimeout(closeOpenModal, 40);
+      clickAndFinish(direct);
       return;
     }}
+
     const searchInput = document.querySelector('.modal.show input[type="text"], .modal.show input[placeholder*="Search"]');
     if (searchInput && itemName) {{
       internalFilterActive = true;
@@ -234,21 +259,30 @@ tooltip_script = f"""
       const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       nativeSetter.call(searchInput, itemName);
       searchInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
-      setTimeout(() => {{
+      searchInput.dispatchEvent(new Event('change', {{ bubbles: true }}));
+
+      let tries = 0;
+      const pollRow = setInterval(() => {{
+        tries++;
         const mounted = findLink();
-        if (mounted) mounted.click();
-        setTimeout(() => {{
-          internalFilterActive = false;
-          if (silentClose) {{
-            closeOpenModal();
-          }} else if (document.querySelector('.modal.show')) {{
-            nativeSetter.call(searchInput, prevVal);
-            searchInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        if (mounted) {{
+          clearInterval(pollRow);
+          clickAndFinish(mounted);
+          if (!silentClose && document.querySelector('.modal.show')) {{
+            setTimeout(() => {{
+              nativeSetter.call(searchInput, prevVal);
+              searchInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
+              setTimeout(updateUI, 120);
+            }}, 40);
           }}
-        }}, 50);
-      }}, 50);
+        }} else if (tries > 40) {{
+          clearInterval(pollRow);
+          internalFilterActive = false;
+          if (silentClose) finishSilentSwap();
+        }}
+      }}, 30);
     }} else if (silentClose) {{
-      closeOpenModal();
+      finishSilentSwap();
     }}
   }}
 
@@ -369,11 +403,11 @@ tooltip_script = f"""
           if (document.querySelector('.modal.show')) {{
             clearInterval(poll);
             equipVariantInOpenModal(cid, itemName, true);
-          }} else if (tries > 20) {{
+          }} else if (tries > 30) {{
             clearInterval(poll);
-            document.body.classList.remove('fm-silent-swap');
+            finishSilentSwap();
           }}
-        }}, 40);
+        }}, 30);
       }});
 
       const wrap = document.createElement('div');
