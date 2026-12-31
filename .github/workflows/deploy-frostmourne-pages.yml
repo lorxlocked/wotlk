@@ -169,8 +169,16 @@ jobs:
           npx vite build --base=/wowsims335/
           make wasm
           mkdir -p pages_out
-          cp -r dist/wotlk/* pages_out/
+          cp -r dist/* pages_out/
+          if [ -d "dist/wotlk" ]; then
+            cp -r dist/wotlk/* pages_out/
+          fi
           cp dist/wotlk/lib.wasm pages_out/lib.wasm || true
+          mkdir -p pages_out/wotlk
+          cp dist/wotlk/lib.wasm pages_out/wotlk/lib.wasm || true
+          if [ ! -f "pages_out/index.html" ]; then
+            echo '<meta http-equiv="refresh" content="0; url=/wowsims335/wotlk/shadow_priest/">' > pages_out/index.html
+          fi
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
