@@ -51,12 +51,9 @@ tooltip_script = f"""
     background: #182032; color: #ffd100; border: 1px solid #4c5b7a;
     border-radius: 3px; font-size: 11px; font-weight: bold;
     padding: 1px 4px; margin-left: 6px; cursor: pointer; vertical-align: middle;
-    max-width: 92px;
+    max-width: 92px; height: auto !important; width: auto !important;
   }}
   .fm-ilvl-select:hover {{ border-color: #ffd100; }}
-  /* Hide any stray dropdown not inside an item row or gear slot */
-  body > .fm-ilvl-select,
-  .tab-content > .fm-ilvl-select {{ display: none !important; }}
 </style>
 <script>
 (function() {{
@@ -199,6 +196,35 @@ tooltip_script = f"""
     return sel;
   }}
 
+  function equipVariantInOpenModal(cid, itemName) {{
+    const findLink = () => document.querySelector(
+      '.modal.show a[href*="item=' + cid + '"], .modal.show [data-wowhead*="item=' + cid + '"]'
+    );
+    const direct = findLink();
+    if (direct) {{
+      direct.click();
+      return;
+    }}
+    // If virtual scroll hasn't mounted the target ilvl row yet, temporarily filter by item name so it renders
+    const searchInput = document.querySelector('.modal.show input[type="text"], .modal.show input[placeholder*="Search"]');
+    if (searchInput && itemName) {{
+      const prevVal = searchInput.value;
+      const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      nativeSetter.call(searchInput, itemName);
+      searchInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      setTimeout(() => {{
+        const mounted = findLink();
+        if (mounted) mounted.click();
+        setTimeout(() => {{
+          if (document.querySelector('.modal.show')) {{
+            nativeSetter.call(searchInput, prevVal);
+            searchInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
+          }}
+        }}, 80);
+      }}, 80);
+    }}
+  }}
+
   function updateUI() {{
     // Auto-enable Rare quality filter in Gear Picker modal so 200 Blue dungeon items appear
     document.querySelectorAll('.modal.show input[type="checkbox"]').forEach(cb => {{
@@ -207,16 +233,22 @@ tooltip_script = f"""
       if (lbl === 'rare' && !cb.checked) {{ cb.dataset.fmAutoChecked = '1'; cb.click(); }}
     }});
 
-    // Remove any orphaned dropdowns not inside an actual item row or equipped gear slot
+    // Remove any dropdown placed inside icon boxes or outside text links
     document.querySelectorAll('.fm-ilvl-select').forEach(sel => {{
-      if (!sel.closest('.selector-modal-list li, .item-picker-dialog li, .gear-picker-item, .item-slot')) {{
+      const host = sel.parentElement;
+      const textLink = host && host.querySelector('a[href*="item="]');
+      const hasText = textLink && (textLink.textContent || '').trim().length > 0;
+      const isIconBox = sel.closest('[class*="icon"]');
+      if (!hasText || isIconBox) {{
         sel.remove();
       }}
     }});
 
-    // 1. Inside Gear Picker modal list: attach ilvl dropdown cleanly to each item row (without collapsing virtual scroll height)
+    // 1. Inside Gear Picker modal list: attach ilvl dropdown cleanly beside item name text
     document.querySelectorAll('.selector-modal-list li, .item-picker-dialog li').forEach(row => {{
-      const link = row.querySelector('a[href*="item="], [data-wowhead*="item="]');
+      const link = Array.from(row.querySelectorAll('a[href*="item="], [data-wowhead*="item="]')).find(
+        el => (el.textContent || '').trim().length > 0 && !el.closest('[class*="icon"]')
+      );
       if (!link) return;
       const id = getItemId(link);
       const variants = id ? UPGRADE_VARIANTS[id] : null;
@@ -230,26 +262,20 @@ tooltip_script = f"""
       const host = link.parentElement;
       if (!host || host.querySelector('.fm-ilvl-select')) return;
 
+      const itemName = (link.textContent || '').trim();
       const sel = makeDropdown(variants, id);
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
         const cid = sel.value;
-        const targetLink = document.querySelector(
-          '.modal.show a[href*="item=' + cid + '"], .modal.show [data-wowhead*="item=' + cid + '"]'
-        );
-        if (targetLink) {{
-          targetLink.click();
-        }} else {{
-          link.setAttribute('href', 'https://wotlkdb.com' + cid);
-          link.setAttribute('data-wowhead', 'item=' + cid);
-          link.click();
-        }}
+        equipVariantInOpenModal(cid, itemName);
       }});
       host.appendChild(sel);
     }});
 
-    // 2. On equipped gear slots ONLY (.gear-picker-item / .item-slot): attach ilvl dropdown beside the item name
+    // 2. On equipped gear slots ONLY where item name text is displayed (never on center paperdoll icons)
     document.querySelectorAll('.gear-picker-item a[href*="item="], .item-slot a[href*="item="]').forEach(a => {{
+      if ((a.textContent || '').trim().length === 0) return;
+      if (a.closest('[class*="icon"]')) return;
       const id = getItemId(a);
       if (!id) return;
       const variants = UPGRADE_VARIANTS[id];
@@ -263,16 +289,14 @@ tooltip_script = f"""
         return;
       }}
 
+      const itemName = (a.textContent || '').trim();
       sel = makeDropdown(variants, id);
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
         const cid = sel.value;
         a.click();
         setTimeout(() => {{
-          const rowLink = document.querySelector(
-            '.modal.show [data-wowhead*="item=' + cid + '"], .modal.show a[href*="item=' + cid + '"]'
-          );
-          if (rowLink) rowLink.click();
+          equipVariantInOpenModal(cid, itemName);
         }}, 120);
       }});
       host.appendChild(sel);
