@@ -164,8 +164,17 @@ jobs:
       - name: Install Node Dependencies
         run: npm install
 
-      - name: Build WoWSims Client
-        run: make dist/wotlk
+      - name: Build WoWSims Client & WebAssembly
+        run: |
+          make items || true
+          npx vite build --base=/wowsims335/
+          make wasm
+          mkdir -p pages_out
+          if [ -d "dist/wotlk" ]; then
+            cp -r dist/wotlk/* pages_out/
+          else
+            cp -r dist/* pages_out/
+          fi
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
@@ -173,7 +182,7 @@ jobs:
       - name: Upload Pages Artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: 'dist/wotlk'
+          path: 'pages_out'
 
   deploy:
     environment:
