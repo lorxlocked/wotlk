@@ -140,15 +140,15 @@ jobs:
 
           red_sock = int(gem_enum.get("GemColorRed", 2))
           yellow_sock = int(gem_enum.get("GemColorYellow", 4))
+          armor_idx = int(stat_enum.get("StatArmor", 18))
 
-          # Check if UIItem supports scalingOptions or itemVersions in proto/ui.proto
           ui_proto_txt = ""
           if os.path.exists("proto/ui.proto"):
               with open("proto/ui.proto", "r") as f:
                   ui_proto_txt = f.read()
           has_scaling_options = "scalingOptions" in ui_proto_txt or "scaling_options" in ui_proto_txt
 
-          # 5. Inject Frostmourne Legendaries & Upgraded Items into db.json & Go
+          # 5. Revert WotLK Classic Ulduar buffs to 3.3.5a & inject Frostmourne items
           db_path = "assets/database/db.json"
           go_init_lines = []
           equip_notes = {}
@@ -159,6 +159,38 @@ jobs:
                   db = json.load(f)
               if "items" in db:
                   db["items"] = [it for it in db["items"] if "Atiesh" not in it.get("name", "")]
+
+                  ulduar_revert_map = {252: 239, 239: 226, 232: 226, 225: 219}
+                  for it in db["items"]:
+                      iid = it.get("id", 0)
+                      old_ilvl = it.get("ilvl", 0)
+                      if 45000 <= iid <= 46350 and iid != 46017 and old_ilvl in ulduar_revert_map:
+                          new_ilvl = ulduar_revert_map[old_ilvl]
+                          stat_scale = 2.0 ** ((new_ilvl - old_ilvl) / 32.0)
+                          dmg_scale = 2.0 ** ((new_ilvl - old_ilvl) / 64.0)
+                          it["ilvl"] = new_ilvl
+                          st = it.get("stats", [])
+                          stat_fixes = []
+                          for idx, val in enumerate(st):
+                              if val and val > 0 and idx != armor_idx:
+                                  new_val = max(1, int(round(val * stat_scale)))
+                                  st[idx] = new_val
+                                  stat_fixes.append(f"\t\t\tit.Stats[{idx}] = {float(new_val)}")
+                          dmg_fixes = ""
+                          if it.get("weaponDamageMin"):
+                              it["weaponDamageMin"] = max(1, int(round(it["weaponDamageMin"] * dmg_scale)))
+                              dmg_fixes += f"\n\t\t\tit.WeaponDamageMin = {float(it['weaponDamageMin'])}"
+                          if it.get("weaponDamageMax"):
+                              it["weaponDamageMax"] = max(1, int(round(it["weaponDamageMax"] * dmg_scale)))
+                              dmg_fixes += f"\n\t\t\tit.WeaponDamageMax = {float(it['weaponDamageMax'])}"
+                          if stat_fixes or dmg_fixes:
+                              go_init_lines.append(f"""\tif base, ok := ByID[{iid}]; ok {{
+          \t\t\tit := base
+          \t\t\tit.Ilvl = {new_ilvl}{dmg_fixes}
+          {chr(10).join(stat_fixes)}
+          \t\t\tByID[{iid}] = it
+          \t\t}}""")
+
                   base_by_name = {it.get("name"): it for it in db["items"]}
                   custom_items = []
                   arr_len = max(len(base_by_name.get("Val'anyr, Hammer of Ancient Kings", {}).get("stats", [])), max(stat_enum.values(), default=35) + 1)
@@ -205,7 +237,6 @@ jobs:
                           base_entry = {"id": base_it["id"], "ilvl": base_it.get("ilvl", 213), "label": f"Base ({base_it.get('ilvl', 213)})"}
                           if not any(x["id"] == base_it["id"] for x in grp):
                               grp.append(base_entry)
-                          tier_tag = "Heroic" if ilvl == 232 else ("Ascended" if ilvl == 238 else "Mythic/Ulduar")
                           grp.append({"id": new_id, "ilvl": ilvl, "label": f"ilvl {ilvl}"})
 
                       db["items"] = [it for it in db["items"] if it.get("id") != new_id]
@@ -299,7 +330,6 @@ jobs:
                       if ci["id"] not in existing_ids:
                           db["items"].append(ci)
 
-                  # If proto schema supports scalingOptions, attach native scaling map as well
                   if has_scaling_options:
                       id_to_item = {it["id"]: it for it in db["items"]}
                       for name, variants in upgrade_groups.items():
@@ -329,7 +359,7 @@ jobs:
               with open("sim/core/items/zz_frostmourne_items.go", "w") as f:
                   f.write(f'package items\n\nimport (\n\t"{mod_path}/sim/core/proto"\n\t"{mod_path}/sim/core/stats"\n)\n\nfunc init() {{\n' + "\n".join(go_init_lines) + "\n}\n")
 
-          # Register Go simulation item procs for Armata Strigoi, Doomhammer, and Embersoul
+          # Register Go simulation item procs for Armata Strigoi (10% soul chance), Doomhammer, and Embersoul
           if os.path.isdir("sim/common/wotlk"):
               proc_go = f'''package wotlk
 
@@ -340,7 +370,7 @@ jobs:
           )
 
           func init() {{
-          \t// Armata Strigoi (230031): Stack Forgotten Souls on melee hit; at 4 stacks trigger an instant weapon attack
+          \t// Armata Strigoi (230031): 10% chance on landed melee hit to gain a Forgotten Soul; at 4 stacks trigger an instant weapon attack
           \tcore.NewItemEffect(230031, func(agent core.Agent) {{
           \t\tcharacter := agent.GetCharacter()
 
@@ -377,7 +407,7 @@ jobs:
           \t\t\t\tif !result.Landed() || !spell.ProcMask.Matches(core.ProcMaskMelee) || spell.ActionID.ItemID == 230031 {{
           \t\t\t\t\treturn
           \t\t\t\t}}
-          \t\t\t\tif sim.RandomFloat("Armata Strigoi") < 0.25 {{
+          \t\t\t\tif sim.RandomFloat("Armata Strigoi") < 0.10 {{
           \t\t\t\t\tsoulAura.Activate(sim)
           \t\t\t\t\tsoulAura.AddStack(sim)
           \t\t\t\t\tif soulAura.GetStacks() >= 4 {{
@@ -535,7 +565,6 @@ jobs:
               if int(idx_str) > 0:
                   gem_names_js[str(idx_str)] = k.replace("GemColor", "")
 
-          # Build fast ID -> variants lookup for ilvl dropdowns
           id_to_variants = {}
           for name, variants in upgrade_groups.items():
               sorted_v = sorted(variants, key=lambda x: x["ilvl"])
@@ -719,7 +748,6 @@ jobs:
                 .catch(() => {{}});
             }}
 
-            // Inject ilvl upgrade dropdowns next to upgradable items in gear slots & picker rows
             function injectUpgradeDropdowns() {{
               document.querySelectorAll('a[href*="item="], [data-wowhead*="item="]').forEach(a => {{
                 const src = (a.getAttribute('data-wowhead') || '') + ' ' + (a.getAttribute('href') || '');
@@ -746,16 +774,14 @@ jobs:
                 sel.addEventListener('change', ev => {{
                   ev.stopPropagation();
                   const chosenId = sel.value;
-                  const newHref = 'https://wotlkdb.com' + chosenId;
+                  const newHref = 'https://wotlkdb.com' + '?item=' + chosenId;
                   a.setAttribute('href', newHref);
                   a.setAttribute('data-wowhead', 'item=' + chosenId);
-                  // If inside the item selector modal, click the matching row or trigger selection
                   const modalItem = document.querySelector('.modal.show [data-wowhead*="item=' + chosenId + '"], .modal.show a[href*="item=' + chosenId + '"]');
                   if (modalItem && modalItem !== a) {{
                     modalItem.click();
                     return;
                   }}
-                  // Otherwise open the slot selector and auto-select the chosen ilvl variant
                   a.click();
                   setTimeout(() => {{
                     const targetRow = document.querySelector('.modal.show [data-wowhead*="item=' + chosenId + '"], .modal.show a[href*="item=' + chosenId + '"]');
