@@ -162,13 +162,35 @@ jobs:
       - name: Install Node Dependencies
         run: npm install
 
-      - name: Build Full WoWSims Site & WebAssembly
+      - name: Generate All Spec HTML Pages & Build Client + WebAssembly
         run: |
           make proto
           make items
+          # Generate spec index.html entrypoints from ui/index_template.html if makefile hasn't yet
+          python3 - << 'EOF'
+          import os, glob
+          tpl_path = "ui/index_template.html"
+          if os.path.exists(tpl_path):
+              with open(tpl_path, "r") as f:
+                  tpl = f.read()
+              for spec_dir in glob.glob("ui/*"):
+                  if os.path.isdir(spec_dir):
+                      spec = os.path.basename(spec_dir)
+                      if spec in ("core", "scss", "shared", "worker"):
+                          continue
+                      idx_file = os.path.join(spec_dir, "index.html")
+                      if not os.path.exists(idx_file):
+                          title = spec.replace("_", " ").title()
+                          html = tpl.replace("@@TITLE@@", f"WoWSims - {title}").replace("@@SPEC@@", spec)
+                          with open(idx_file, "w") as out:
+                              out.write(html)
+          EOF
+          npm run build || npx vite build
+          mkdir -p dist/wotlk/assets
+          cp -r assets/* dist/wotlk/assets/
           make wasm
-          npx vite build
-          cp -r assets dist/wotlk/assets || true
+          ls -la dist/wotlk/
+          ls -la dist/wotlk/shadow_priest/ || true
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
