@@ -12,6 +12,9 @@ def get_mod_path():
                 return line.split()[1].strip()
     return "github.com"
 
+def norm_name(s):
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
 if mode == "pre_items":
     for root, _, files in os.walk("tools/database"):
         for fn in files:
@@ -219,17 +222,18 @@ for it in db["items"]:
         if fixes or dfix:
             go_init_lines.append(f"\tif base, ok := ByID[{iid}]; ok {{\n\t\t\tit := base\n\t\t\tit.Ilvl = {new_ilvl}{dfix}\n" + "\n".join(fixes) + f"\n\t\t\tByID[{iid}] = it\n\t\t}}")
 
-base_by_name = {}
+base_by_name, base_by_norm = {}, {}
 for it in db["items"]:
     if it.get("name"):
         base_by_name.setdefault(it["name"], it)
+        base_by_norm.setdefault(norm_name(it["name"]), it)
 
 custom_items = []
 arr_len = max(len(base_by_name.get("Val'anyr, Hammer of Ancient Kings", {}).get("stats", [])), max(stat_enum.values(), default=35) + 1)
 
 def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None, min_dmg=None, max_dmg=None, speed=None, sockets=None, socket_bonus=None, tip_lines=None, proc_text=None):
     clone = json.loads(json.dumps(base_it))
-    clone.update({"id": new_id, "name": new_name, "ilvl": ilvl})
+    clone.update({"id": new_id, "name": new_name, "ilvl": ilvl, "phase": 1})
     if quality is not None: clone["quality"] = quality
     if icon and "icon" in clone: clone["icon"] = icon
     if min_dmg is not None and "weaponDamageMin" in clone: clone["weaponDamageMin"] = min_dmg
@@ -251,8 +255,8 @@ def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None
     if tip_lines: custom_tooltips[str(new_id)] = {"lines": tip_lines, "quality": quality or 4}
     elif proc_text: custom_tooltips[str(new_id)] = {"proc": proc_text, "quality": quality or 4}
 
-    if new_name == base_it.get("name"):
-        g_key = f"{new_name}::{base_it.get('type', '')}::{base_it.get('armorType', '')}::{base_it.get('weaponType', '')}"
+    if norm_name(new_name) == norm_name(base_it.get("name")):
+        g_key = f"{norm_name(new_name)}::{base_it.get('type', '')}::{base_it.get('armorType', '')}::{base_it.get('weaponType', '')}"
         b_ilvl, b_qual = base_it.get("ilvl", 200), base_it.get("quality", 4)
         b_lbl = f"{b_ilvl} Blue" if (b_qual == 3 and ilvl == b_ilvl) else f"Base ({b_ilvl})"
         n_lbl = f"{ilvl} Epic" if (b_qual == 3 and quality == 4 and ilvl == b_ilvl) else f"ilvl {ilvl}"
@@ -281,7 +285,7 @@ for k_id, entry in dump_items.items():
     cname, cclass = entry.get("name", ""), entry.get("class", "")
     cilvl, cqual = entry.get("ilvl", 0), entry.get("quality", 4)
     if not cid or not cname or cclass not in {"Armor", "Weapon"} or cilvl < 187: continue
-    base_it = base_by_name.get(cname)
+    base_it = base_by_name.get(cname) or base_by_norm.get(norm_name(cname))
     if not base_it: continue
 
     s_map, sockets, sb_map, clean_lines = {}, [], {}, []
@@ -322,7 +326,7 @@ for k_id, entry in dump_items.items():
                         for pn in pns: put_stat(sb_map, pn, sv)
 
     icon_name = entry.get("icon", "").split("\\")[-1].lower() or None
-    register_item(base_it, cid, cname, cilvl, cqual, s_map, icon=icon_name, min_dmg=min_dmg, max_dmg=max_dmg, speed=speed, sockets=sockets or None, socket_bonus=sb_map or None, tip_lines=clean_lines or None)
+    register_item(base_it, cid, base_it["name"], cilvl, cqual, s_map, icon=icon_name, min_dmg=min_dmg, max_dmg=max_dmg, speed=speed, sockets=sockets or None, socket_bonus=sb_map or None, tip_lines=clean_lines or None)
 
 if "Betrayer of Humanity" in base_by_name:
     register_item(base_by_name["Betrayer of Humanity"], 230031, "Armata Strigoi", 232, 5, build_stats(str_v=131, sta=139, crit=81, arp=64), icon="inv_axe_2h_artifactmaw_d_05", min_dmg=673, max_dmg=1008, speed=3.6, sockets=[red_sock, yellow_sock], socket_bonus=build_stats(str_v=6), proc_text="Chance on hit: A forgotten soul is bound to your will. When 4 Forgotten Souls are accumulated, they will release, triggering an instant weapon attack.")
