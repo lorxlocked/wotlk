@@ -69,7 +69,7 @@ jobs:
           go run dump_enums.go
           rm -f dump_enums.go
 
-      - name: Apply Whitemane Frostmourne Class Reworks, Custom Items & Go Procs
+      - name: Apply Whitemane Frostmourne Class Reworks, 3.3.5a Items, Upgrade Groups & Go Procs
         run: |
           python3 - << 'EOF'
           import os, re, json
@@ -141,10 +141,19 @@ jobs:
           red_sock = int(gem_enum.get("GemColorRed", 2))
           yellow_sock = int(gem_enum.get("GemColorYellow", 4))
 
+          # Check if UIItem supports scalingOptions or itemVersions in proto/ui.proto
+          ui_proto_txt = ""
+          if os.path.exists("proto/ui.proto"):
+              with open("proto/ui.proto", "r") as f:
+                  ui_proto_txt = f.read()
+          has_scaling_options = "scalingOptions" in ui_proto_txt or "scaling_options" in ui_proto_txt
+
           # 5. Inject Frostmourne Legendaries & Upgraded Items into db.json & Go
           db_path = "assets/database/db.json"
           go_init_lines = []
           equip_notes = {}
+          upgrade_groups = {}
+
           if os.path.exists(db_path):
               with open(db_path, "r") as f:
                   db = json.load(f)
@@ -154,7 +163,7 @@ jobs:
                   custom_items = []
                   arr_len = max(len(base_by_name.get("Val'anyr, Hammer of Ancient Kings", {}).get("stats", [])), max(stat_enum.values(), default=35) + 1)
 
-                  def make_clone(template_name, new_id, new_name, ilvl, stats_map, icon=None, min_dmg=None, max_dmg=None, speed=None, sockets=None, socket_bonus=None, quality=None, proc_text=None):
+                  def make_clone(template_name, new_id, new_name, ilvl, stats_map, icon=None, min_dmg=None, max_dmg=None, speed=None, sockets=None, socket_bonus=None, quality=None, proc_text=None, is_upgrade=False):
                       if template_name not in base_by_name:
                           return
                       base_it = base_by_name[template_name]
@@ -190,6 +199,14 @@ jobs:
 
                       if proc_text:
                           equip_notes[str(new_id)] = proc_text
+
+                      if is_upgrade:
+                          grp = upgrade_groups.setdefault(template_name, [])
+                          base_entry = {"id": base_it["id"], "ilvl": base_it.get("ilvl", 213), "label": f"Base ({base_it.get('ilvl', 213)})"}
+                          if not any(x["id"] == base_it["id"] for x in grp):
+                              grp.append(base_entry)
+                          tier_tag = "Heroic" if ilvl == 232 else ("Ascended" if ilvl == 238 else "Mythic/Ulduar")
+                          grp.append({"id": new_id, "ilvl": ilvl, "label": f"ilvl {ilvl}"})
 
                       db["items"] = [it for it in db["items"] if it.get("id") != new_id]
                       custom_items.append(clone)
@@ -275,17 +292,30 @@ jobs:
                   ]
 
                   for uid, name, ilvl, sp, haste, crit, hit, intel, stam in upgraded_specs:
-                      make_clone(name, uid, name, ilvl, build_stats(sta=stam, intel=intel, hit=hit, crit=crit, haste=haste, sp=sp))
+                      make_clone(name, uid, name, ilvl, build_stats(sta=stam, intel=intel, hit=hit, crit=crit, haste=haste, sp=sp), is_upgrade=True)
 
                   existing_ids = {it["id"] for it in db["items"]}
                   for ci in custom_items:
                       if ci["id"] not in existing_ids:
                           db["items"].append(ci)
 
+                  # If proto schema supports scalingOptions, attach native scaling map as well
+                  if has_scaling_options:
+                      id_to_item = {it["id"]: it for it in db["items"]}
+                      for name, variants in upgrade_groups.items():
+                          s_opts = {}
+                          for idx_v, v in enumerate(sorted(variants, key=lambda x: x["ilvl"])):
+                              s_opts[str(idx_v)] = {"id": v["id"], "ilvl": v["ilvl"]}
+                          for v in variants:
+                              if v["id"] in id_to_item:
+                                  id_to_item[v["id"]]["scalingOptions"] = s_opts
+
               with open(db_path, "w") as f:
                   json.dump(db, f)
               with open("/tmp/fm_equip_notes.json", "w") as f:
                   json.dump(equip_notes, f)
+              with open("/tmp/fm_upgrade_groups.json", "w") as f:
+                  json.dump(upgrade_groups, f)
 
           # Register custom items in Go after items.go init() using module path from go.mod
           mod_path = "github.com"
@@ -435,10 +465,8 @@ jobs:
           \t\t\t\t\t}}
           \t\t\t\t}}
           \t\t\t}},
-          \t\t\tOnGain: func(aura *core.Aura, sim *core.Simulation) {{}},
           \t\t}})
 
-          \t\t// Track combo points right before finisher consumes them
           \t\tfor _, sp := range character.Spellbook {{
           \t\t\tswitch sp.ActionID.SpellID {{
           \t\t\tcase 49800, 48577, 52610, 49802:
@@ -462,7 +490,7 @@ jobs:
       - name: Build Full WoWSims Site & WebAssembly via Makefile
         run: make
 
-      - name: Inject Unified WotLK Tooltips (Procs + Custom Items) & Glyph of Quick Pain
+      - name: Inject 3.3.5a Tooltips, ilvl Upgrade Dropdowns & Glyph of Quick Pain
         run: |
           python3 - << 'EOF'
           import os, json
@@ -471,6 +499,8 @@ jobs:
               enums = json.load(f)
           with open("/tmp/fm_equip_notes.json", "r") as f:
               equip_notes = json.load(f)
+          with open("/tmp/fm_upgrade_groups.json", "r") as f:
+              upgrade_groups = json.load(f)
 
           pretty_names = {
               "StatStrength": "Strength",
@@ -505,7 +535,13 @@ jobs:
               if int(idx_str) > 0:
                   gem_names_js[str(idx_str)] = k.replace("GemColor", "")
 
-          # Neutralize default tooltips.js so our unified tooltip renderer handles every item cleanly without conflicts
+          # Build fast ID -> variants lookup for ilvl dropdowns
+          id_to_variants = {}
+          for name, variants in upgrade_groups.items():
+              sorted_v = sorted(variants, key=lambda x: x["ilvl"])
+              for v in sorted_v:
+                  id_to_variants[str(v["id"])] = sorted_v
+
           with open("dist/wotlk/tooltips.js", "w") as f:
               f.write("window.whTooltips = { colorLinks: false, iconizeLinks: false, renameLinks: false };\n")
 
@@ -543,11 +579,22 @@ jobs:
             #fm-unified-tip .q5 {{ color: #ff8000; }}
             #fm-unified-tip b {{ font-size: 13px; }}
             .wowhead-tooltip {{ display: none !important; }}
+            .fm-ilvl-select {{
+              background: #182032;
+              color: #ffd100;
+              border: 1px solid #4c5b7a;
+              border-radius: 3px;
+              font-size: 11px;
+              padding: 1px 4px;
+              margin-left: 6px;
+              cursor: pointer;
+              vertical-align: middle;
+            }}
           </style>
           <script>
           (function() {{
             let DB_MAP = null;
-            const WH_CACHE = {{}};
+            const PROC_CACHE = {{}};
             let activeHoverId = null;
 
             fetch('/wotlk/assets/database/db.json')
@@ -565,6 +612,7 @@ jobs:
             const STAT_NAMES = {json.dumps(stat_names_js)};
             const SOCKET_COLORS = {json.dumps(gem_names_js)};
             const EQUIP_NOTES = {json.dumps(equip_notes)};
+            const UPGRADE_VARIANTS = {json.dumps(id_to_variants)};
             const QUALITY_COLORS = {{ 2: "#1eff00", 3: "#0070dd", 4: "#a335ee", 5: "#ff8000" }};
             const PRIMARY_STATS = new Set(["Strength", "Agility", "Stamina", "Intellect", "Spirit", "Armor"]);
 
@@ -579,14 +627,8 @@ jobs:
               return tip;
             }}
 
-            function showHtmlTip(html) {{
-              const el = ensureTip();
-              el.innerHTML = html;
-              el.style.display = 'block';
-            }}
-
-            function showLocalDbTip(id) {{
-              if (!DB_MAP || !DB_MAP[id]) return;
+            function build335aHtml(id, extraProcs) {{
+              if (!DB_MAP || !DB_MAP[id]) return '';
               const it = DB_MAP[id];
               const q = it.quality || 4;
               const color = QUALITY_COLORS[q] || '#a335ee';
@@ -621,32 +663,114 @@ jobs:
               if (EQUIP_NOTES[id]) {{
                 html += '<div style="color:#1eff00;margin-top:2px">Equip: ' + EQUIP_NOTES[id] + '</div>';
               }}
-              showHtmlTip(html);
+              if (extraProcs && extraProcs.length) {{
+                for (const pLine of extraProcs) {{
+                  html += '<div style="color:#1eff00;margin-top:2px">' + pLine + '</div>';
+                }}
+              }}
+              return html;
             }}
 
-            function showStandardItemTip(id) {{
-              if (WH_CACHE[id]) {{
-                showHtmlTip(WH_CACHE[id]);
+            function showHtmlTip(html) {{
+              if (!html) return;
+              const el = ensureTip();
+              el.innerHTML = html;
+              el.style.display = 'block';
+            }}
+
+            function extractProcLines(whHtml) {{
+              const tmp = document.createElement('div');
+              tmp.innerHTML = whHtml;
+              const lines = [];
+              tmp.querySelectorAll('span.q2, td.q2').forEach(el => {{
+                const t = (el.textContent || '').trim();
+                if (!t) return;
+                if (/^(Use:|Chance on hit:)/i.test(t) || (/^Equip:/i.test(t) && !/^Equip: Increases .* rating by \\d+\\.?$/i.test(t) && !/^Equip: Increases spell power by \\d+\\.?$/i.test(t) && !/^Equip: Increases attack power by \\d+\\.?$/i.test(t) && !/^Equip: Restores \\d+ mana per 5 sec\\.?$/i.test(t))) {{
+                  if (!lines.includes(t)) lines.push(t);
+                }}
+              }});
+              return lines;
+            }}
+
+            function showItemTip(id) {{
+              const isCustom = Number(id) >= 100000 || id === '46017';
+              if (isCustom) {{
+                showHtmlTip(build335aHtml(id, null));
                 return;
               }}
-              if (DB_MAP && DB_MAP[id]) {{
-                showLocalDbTip(id);
+              if (PROC_CACHE[id]) {{
+                showHtmlTip(build335aHtml(id, PROC_CACHE[id]));
+                return;
               }}
+              showHtmlTip(build335aHtml(id, null));
               const whHost = atob('bmV0aGVyLndvd2hlYWQuY29t');
               const endpoint = 'https://' + whHost + '/wotlk/tooltip/item/' + id;
               fetch(endpoint)
                 .then(r => r.json())
                 .then(data => {{
                   if (data && data.tooltip) {{
-                    const clean = data.tooltip.replace(/<a[^>]*>/gi, '<span style="color:#1eff00">').replace(/<\\/a>/gi, '</span>');
-                    WH_CACHE[id] = clean;
-                    if (activeHoverId === id) {{
-                      showHtmlTip(clean);
+                    const procs = extractProcLines(data.tooltip);
+                    PROC_CACHE[id] = procs;
+                    if (activeHoverId === id && procs.length) {{
+                      showHtmlTip(build335aHtml(id, procs));
                     }}
                   }}
                 }})
                 .catch(() => {{}});
             }}
+
+            // Inject ilvl upgrade dropdowns next to upgradable items in gear slots & picker rows
+            function injectUpgradeDropdowns() {{
+              document.querySelectorAll('a[href*="item="], [data-wowhead*="item="]').forEach(a => {{
+                const src = (a.getAttribute('data-wowhead') || '') + ' ' + (a.getAttribute('href') || '');
+                const m = src.match(/item=(\\d+)/);
+                if (!m) return;
+                const id = m[1];
+                const variants = UPGRADE_VARIANTS[id];
+                if (!variants || variants.length < 2) return;
+                const host = a.parentElement;
+                if (!host || host.querySelector('.fm-ilvl-select')) return;
+
+                const sel = document.createElement('select');
+                sel.className = 'fm-ilvl-select';
+                sel.title = 'Select Frostmourne Item Level Upgrade';
+                for (const v of variants) {{
+                  const opt = document.createElement('option');
+                  opt.value = String(v.id);
+                  opt.textContent = v.label;
+                  if (String(v.id) === id) opt.selected = true;
+                  sel.appendChild(opt);
+                }}
+                sel.addEventListener('click', ev => ev.stopPropagation());
+                sel.addEventListener('mousedown', ev => ev.stopPropagation());
+                sel.addEventListener('change', ev => {{
+                  ev.stopPropagation();
+                  const chosenId = sel.value;
+                  const newHref = 'https://wotlkdb.com' + chosenId;
+                  a.setAttribute('href', newHref);
+                  a.setAttribute('data-wowhead', 'item=' + chosenId);
+                  // If inside the item selector modal, click the matching row or trigger selection
+                  const modalItem = document.querySelector('.modal.show [data-wowhead*="item=' + chosenId + '"], .modal.show a[href*="item=' + chosenId + '"]');
+                  if (modalItem && modalItem !== a) {{
+                    modalItem.click();
+                    return;
+                  }}
+                  // Otherwise open the slot selector and auto-select the chosen ilvl variant
+                  a.click();
+                  setTimeout(() => {{
+                    const targetRow = document.querySelector('.modal.show [data-wowhead*="item=' + chosenId + '"], .modal.show a[href*="item=' + chosenId + '"]');
+                    if (targetRow) targetRow.click();
+                  }}, 120);
+                }});
+                host.appendChild(sel);
+              }});
+            }}
+
+            const obs = new MutationObserver(() => injectUpgradeDropdowns());
+            window.addEventListener('DOMContentLoaded', () => {{
+              injectUpgradeDropdowns();
+              obs.observe(document.body, {{ childList: true, subtree: true }});
+            }});
 
             document.addEventListener('mouseover', function(e) {{
               const a = e.target.closest('a[href*="item="], [data-wowhead*="item="]');
@@ -657,12 +781,7 @@ jobs:
               const id = m[1];
               activeHoverId = id;
               a.removeAttribute('data-wowhead');
-              const isCustom = Number(id) >= 100000 || id === '46017';
-              if (isCustom) {{
-                showLocalDbTip(id);
-              }} else {{
-                showStandardItemTip(id);
-              }}
+              showItemTip(id);
             }}, true);
 
             document.addEventListener('mousemove', function(e) {{
