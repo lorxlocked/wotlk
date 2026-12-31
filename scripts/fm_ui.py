@@ -61,12 +61,20 @@ tooltip_script = f"""
     display: inline-block; font-size: 10px; line-height: 1.2;
     padding: 0px 4px; margin-top: 2px; margin-bottom: 1px; max-width: 90px;
   }}
+  body.fm-silent-swap .modal,
+  body.fm-silent-swap .modal-backdrop {{
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+    transition: none !important;
+  }}
 </style>
 <script>
 (function() {{
   let DB_MAP = null;
   const PROC_CACHE = {{}};
   let activeHoverId = null;
+  let internalFilterActive = false;
 
   fetch('/wotlk/assets/database/db.json')
     .then(r => r.json())
@@ -203,17 +211,25 @@ tooltip_script = f"""
     return sel;
   }}
 
-  function equipVariantInOpenModal(cid, itemName) {{
+  function closeOpenModal() {{
+    const closeBtn = document.querySelector('.modal.show .btn-close, .modal.show button[data-bs-dismiss="modal"]');
+    if (closeBtn) closeBtn.click();
+    document.body.classList.remove('fm-silent-swap');
+  }}
+
+  function equipVariantInOpenModal(cid, itemName, silentClose) {{
     const findLink = () => document.querySelector(
       '.modal.show a[href*="item=' + cid + '"], .modal.show [data-wowhead*="item=' + cid + '"]'
     );
     const direct = findLink();
     if (direct) {{
       direct.click();
+      if (silentClose) setTimeout(closeOpenModal, 40);
       return;
     }}
     const searchInput = document.querySelector('.modal.show input[type="text"], .modal.show input[placeholder*="Search"]');
     if (searchInput && itemName) {{
+      internalFilterActive = true;
       const prevVal = searchInput.value;
       const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       nativeSetter.call(searchInput, itemName);
@@ -222,12 +238,17 @@ tooltip_script = f"""
         const mounted = findLink();
         if (mounted) mounted.click();
         setTimeout(() => {{
-          if (document.querySelector('.modal.show')) {{
+          internalFilterActive = false;
+          if (silentClose) {{
+            closeOpenModal();
+          }} else if (document.querySelector('.modal.show')) {{
             nativeSetter.call(searchInput, prevVal);
             searchInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
           }}
-        }}, 80);
-      }}, 80);
+        }}, 50);
+      }}, 50);
+    }} else if (silentClose) {{
+      closeOpenModal();
     }}
   }}
 
@@ -263,7 +284,7 @@ tooltip_script = f"""
       if (lbl === 'rare' && !cb.checked) {{ cb.dataset.fmAutoChecked = '1'; cb.click(); }}
     }});
 
-    // 1. Inside Gear Picker modal list: attach ilvl dropdown beside item name text
+    // 1. Inside Gear Picker modal list: default to showing only the base variant per item, with ilvl dropdown
     document.querySelectorAll('.selector-modal-list li, .item-picker-dialog li').forEach(row => {{
       const link = Array.from(row.querySelectorAll('a[href*="item="], [data-wowhead*="item="]')).find(
         el => (el.textContent || '').trim().length > 0 && !el.closest('[class*="icon"]')
@@ -272,6 +293,16 @@ tooltip_script = f"""
       const id = getItemId(link);
       const variants = id ? UPGRADE_VARIANTS[id] : null;
       if (!variants || variants.length < 2) return;
+
+      const baseVariantId = String(variants[0].id);
+      const isActiveRow = row.classList.contains('active');
+
+      // Show only the base item row by default (unless this upgraded row is currently equipped or being searched internally)
+      if (!internalFilterActive && String(id) !== baseVariantId && !isActiveRow) {{
+        row.style.display = 'none';
+        return;
+      }}
+      row.style.display = '';
 
       const itemInfo = DB_MAP && DB_MAP[id];
       if (itemInfo && QUALITY_COLORS[itemInfo.quality]) {{
@@ -285,7 +316,7 @@ tooltip_script = f"""
       const sel = makeDropdown(variants, id, 'fm-modal-sel');
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
-        equipVariantInOpenModal(sel.value, itemName);
+        equipVariantInOpenModal(sel.value, itemName, false);
       }});
       host.appendChild(sel);
     }});
@@ -330,20 +361,21 @@ tooltip_script = f"""
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
         const cid = sel.value;
+        document.body.classList.add('fm-silent-swap');
         a.click();
         let tries = 0;
         const poll = setInterval(() => {{
           tries++;
           if (document.querySelector('.modal.show')) {{
             clearInterval(poll);
-            equipVariantInOpenModal(cid, itemName);
+            equipVariantInOpenModal(cid, itemName, true);
           }} else if (tries > 20) {{
             clearInterval(poll);
+            document.body.classList.remove('fm-silent-swap');
           }}
-        }}, 50);
+        }}, 40);
       }});
 
-      // Wrap name + dropdown in a clean vertical inline stack so it sits neatly right under the item name
       const wrap = document.createElement('div');
       wrap.style.cssText = 'display:flex;flex-direction:column;align-items:inherit;';
       nameEl.parentNode.insertBefore(wrap, nameEl);
