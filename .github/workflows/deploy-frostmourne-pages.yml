@@ -82,8 +82,9 @@ jobs:
               with open(ret_ds, "w") as f:
                   f.write(c)
 
-          # 4. Inject Frostmourne Legendaries & Upgraded Items into assets/database/db.json before make items
+          # 4. Inject Frostmourne Legendaries & Upgraded Items into assets/database/db.json
           db_path = "assets/database/db.json"
+          custom_entries = {}
           if os.path.exists(db_path):
               with open(db_path, "r") as f:
                   db = json.load(f)
@@ -91,7 +92,6 @@ jobs:
                   db["items"] = [it for it in db["items"] if "Atiesh" not in it.get("name", "")]
                   base_by_name = {it.get("name"): it for it in db["items"]}
                   custom_items = []
-                  custom_entries = {}
 
                   def make_clone(template_name, new_id, new_name, ilvl, stats_map, icon=None, min_dmg=None, max_dmg=None, speed=None):
                       if template_name not in base_by_name:
@@ -175,14 +175,32 @@ jobs:
                   json.dump(custom_entries, f)
           EOF
 
-      - name: Compile Go Items, Protobufs, WebAssembly & Full Client
+      - name: Generate Protobufs, Spec Pages, Vite Bundle & WebAssembly
         run: |
           make proto
-          make items
-          make wasm
-          make dist/wotlk
+          python3 - << 'EOF'
+          import os, glob
+          tpl_path = "ui/index_template.html"
+          if os.path.exists(tpl_path):
+              with open(tpl_path, "r") as f:
+                  tpl = f.read()
+              for spec_dir in glob.glob("ui/*"):
+                  if os.path.isdir(spec_dir):
+                      spec = os.path.basename(spec_dir)
+                      if spec in ("core", "scss", "shared", "worker"):
+                          continue
+                      idx_file = os.path.join(spec_dir, "index.html")
+                      if not os.path.exists(idx_file):
+                          title = spec.replace("_", " ").title()
+                          html = tpl.replace("@@TITLE@@", f"WoWSims - {title}").replace("@@SPEC@@", spec)
+                          with open(idx_file, "w") as out:
+                              out.write(html)
+          EOF
+          npm run build
           mkdir -p dist/wotlk/assets
-          cp -rn assets/* dist/wotlk/assets/ || true
+          cp -rn assets/* dist/wotlk/assets/
+          GOOS=js GOARCH=wasm go build -o dist/wotlk/lib.wasm ./sim/wasm
+          ls -lh dist/wotlk/lib.wasm dist/wotlk/shadow_priest/index.html
 
       - name: Inject Custom Hover Tooltips & Glyph Text
         run: |
