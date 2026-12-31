@@ -69,7 +69,7 @@ jobs:
           go run dump_enums.go
           rm -f dump_enums.go
 
-      - name: Apply Whitemane Frostmourne Class Reworks & Exact Proto-Mapped Items
+      - name: Apply Whitemane Frostmourne Class Reworks, Custom Items & Go Procs
         run: |
           python3 - << 'EOF'
           import os, re, json
@@ -288,12 +288,175 @@ jobs:
                   json.dump(equip_notes, f)
 
           # Register custom items in Go after items.go init() using module path from go.mod
-          if os.path.isdir("sim/core/items") and go_init_lines and os.path.exists("go.mod"):
+          mod_path = "github.com"
+          if os.path.exists("go.mod"):
               with open("go.mod", "r") as f:
                   mod_m = re.search(r'^module\s+(\S+)', f.read(), flags=re.M)
-              mod_path = mod_m.group(1) if mod_m else "github.com"
+              if mod_m:
+                  mod_path = mod_m.group(1)
+
+          if os.path.isdir("sim/core/items") and go_init_lines:
               with open("sim/core/items/zz_frostmourne_items.go", "w") as f:
                   f.write(f'package items\n\nimport (\n\t"{mod_path}/sim/core/proto"\n\t"{mod_path}/sim/core/stats"\n)\n\nfunc init() {{\n' + "\n".join(go_init_lines) + "\n}\n")
+
+          # Register Go simulation item procs for Armata Strigoi, Doomhammer, and Embersoul
+          if os.path.isdir("sim/common/wotlk"):
+              proc_go = f'''package wotlk
+
+          import (
+          \t"time"
+
+          \t"{mod_path}/sim/core"
+          )
+
+          func init() {{
+          \t// Armata Strigoi (230031): Stack Forgotten Souls on melee hit; at 4 stacks trigger an instant weapon attack
+          \tcore.NewItemEffect(230031, func(agent core.Agent) {{
+          \t\tcharacter := agent.GetCharacter()
+
+          \t\tprocSpell := character.RegisterSpell(core.SpellConfig{{
+          \t\t\tActionID:    core.ActionID{{ItemID: 230031}},
+          \t\t\tSpellSchool: core.SpellSchoolPhysical,
+          \t\t\tProcMask:    core.ProcMaskMeleeMHSpecial,
+          \t\t\tFlags:       core.SpellFlagMeleeMetrics | core.SpellFlagIncludeTargetBonusDamage | core.SpellFlagNoOnCastComplete,
+
+          \t\t\tDamageMultiplier: 1,
+          \t\t\tCritMultiplier:   character.DefaultMeleeCritMultiplier(),
+          \t\t\tThreatMultiplier: 1,
+
+          \t\t\tApplyEffects: func(sim *core.Simulation, target *core.Unit, spell *core.Spell) {{
+          \t\t\t\tbaseDamage := character.MHWeaponDamage(sim, spell.MeleeAttackPower()) + spell.BonusWeaponDamage()
+          \t\t\t\tspell.CalcAndDealDamage(sim, target, baseDamage, spell.OutcomeMeleeWeaponSpecialHitAndCrit)
+          \t\t\t}},
+          \t\t}})
+
+          \t\tsoulAura := character.RegisterAura(core.Aura{{
+          \t\t\tLabel:     "Forgotten Soul",
+          \t\t\tActionID:  core.ActionID{{SpellID: 230032}},
+          \t\t\tDuration:  time.Second * 30,
+          \t\t\tMaxStacks: 4,
+          \t\t}})
+
+          \t\tcharacter.RegisterAura(core.Aura{{
+          \t\t\tLabel:    "Armata Strigoi Trigger",
+          \t\t\tDuration: core.NeverExpires,
+          \t\t\tOnReset: func(aura *core.Aura, sim *core.Simulation) {{
+          \t\t\t\taura.Activate(sim)
+          \t\t\t}},
+          \t\t\tOnSpellHitDealt: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell, result *core.SpellResult) {{
+          \t\t\t\tif !result.Landed() || !spell.ProcMask.Matches(core.ProcMaskMelee) || spell.ActionID.ItemID == 230031 {{
+          \t\t\t\t\treturn
+          \t\t\t\t}}
+          \t\t\t\tif sim.RandomFloat("Armata Strigoi") < 0.25 {{
+          \t\t\t\t\tsoulAura.Activate(sim)
+          \t\t\t\t\tsoulAura.AddStack(sim)
+          \t\t\t\t\tif soulAura.GetStacks() >= 4 {{
+          \t\t\t\t\t\tsoulAura.Deactivate(sim)
+          \t\t\t\t\t\tprocSpell.Cast(sim, result.Target)
+          \t\t\t\t\t}}
+          \t\t\t\t}}
+          \t\t\t}},
+          \t\t}})
+          \t}})
+
+          \t// Doomhammer (231004): Flame Shock periodic tick has 20% chance to reset Lava Burst CD and make it instant
+          \tcore.NewItemEffect(231004, func(agent core.Agent) {{
+          \t\tcharacter := agent.GetCharacter()
+
+          \t\tinstantLvB := character.RegisterAura(core.Aura{{
+          \t\t\tLabel:    "Doomhammer Instant Lava Burst",
+          \t\t\tActionID: core.ActionID{{ItemID: 231004}},
+          \t\t\tDuration: time.Second * 15,
+          \t\t\tOnGain: func(aura *core.Aura, sim *core.Simulation) {{
+          \t\t\t\tfor _, sp := range character.Spellbook {{
+          \t\t\t\t\tif sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505 {{
+          \t\t\t\t\t\tsp.CastTimeMultiplier -= 1
+          \t\t\t\t\t}}
+          \t\t\t\t}}
+          \t\t\t}},
+          \t\t\tOnExpire: func(aura *core.Aura, sim *core.Simulation) {{
+          \t\t\t\tfor _, sp := range character.Spellbook {{
+          \t\t\t\t\tif sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505 {{
+          \t\t\t\t\t\tsp.CastTimeMultiplier += 1
+          \t\t\t\t\t}}
+          \t\t\t\t}}
+          \t\t\t}},
+          \t\t\tOnCastComplete: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell) {{
+          \t\t\t\tif spell.ActionID.SpellID == 60043 || spell.ActionID.SpellID == 51505 {{
+          \t\t\t\t\taura.Deactivate(sim)
+          \t\t\t\t}}
+          \t\t\t}},
+          \t\t}})
+
+          \t\tcharacter.RegisterAura(core.Aura{{
+          \t\t\tLabel:    "Doomhammer Trigger",
+          \t\t\tDuration: core.NeverExpires,
+          \t\t\tOnReset: func(aura *core.Aura, sim *core.Simulation) {{
+          \t\t\t\taura.Activate(sim)
+          \t\t\t}},
+          \t\t\tOnPeriodicDamageDealt: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell, result *core.SpellResult) {{
+          \t\t\t\tif spell.ActionID.SpellID == 49233 || spell.ActionID.SpellID == 49232 {{
+          \t\t\t\t\tif sim.RandomFloat("Doomhammer Lava Surge") < 0.20 {{
+          \t\t\t\t\t\tfor _, sp := range character.Spellbook {{
+          \t\t\t\t\t\t\tif sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505 {{
+          \t\t\t\t\t\t\t\tif sp.CD.Timer != nil {{
+          \t\t\t\t\t\t\t\t\tsp.CD.Reset()
+          \t\t\t\t\t\t\t\t}}
+          \t\t\t\t\t\t\t}}
+          \t\t\t\t\t\t}}
+          \t\t\t\t\t\tinstantLvB.Activate(sim)
+          \t\t\t\t\t}}
+          \t\t\t\t}}
+          \t\t\t}},
+          \t\t}})
+          \t}})
+
+          \t// Embersoul, Scythe of the Cat God (228858): Finishing moves restore 4 energy per combo point spent
+          \tcore.NewItemEffect(228858, func(agent core.Agent) {{
+          \t\tcharacter := agent.GetCharacter()
+          \t\tif !character.HasEnergyBar() {{
+          \t\t\treturn
+          \t\t}}
+          \t\tenergyMetrics := character.NewEnergyMetrics(core.ActionID{{ItemID: 228858}})
+          \t\tlastCP := int32(0)
+
+          \t\tcharacter.RegisterAura(core.Aura{{
+          \t\t\tLabel:    "Embersoul Trigger",
+          \t\t\tDuration: core.NeverExpires,
+          \t\t\tOnReset: func(aura *core.Aura, sim *core.Simulation) {{
+          \t\t\t\taura.Activate(sim)
+          \t\t\t}},
+          \t\t\tOnCastComplete: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell) {{
+          \t\t\t\tswitch spell.ActionID.SpellID {{
+          \t\t\t\tcase 49800, 48577, 52610, 49802:
+          \t\t\t\t\tif lastCP > 0 {{
+          \t\t\t\t\t\tcharacter.AddEnergy(sim, float64(lastCP)*4.0, energyMetrics)
+          \t\t\t\t\t\tlastCP = 0
+          \t\t\t\t\t}}
+          \t\t\t\t}}
+          \t\t\t}},
+          \t\t\tOnGain: func(aura *core.Aura, sim *core.Simulation) {{}},
+          \t\t}})
+
+          \t\t// Track combo points right before finisher consumes them
+          \t\tfor _, sp := range character.Spellbook {{
+          \t\t\tswitch sp.ActionID.SpellID {{
+          \t\t\tcase 49800, 48577, 52610, 49802:
+          \t\t\t\torigExtra := sp.ExtraCastCondition
+          \t\t\t\tsp.ExtraCastCondition = func(sim *core.Simulation, target *core.Unit) bool {{
+          \t\t\t\t\tif origExtra != nil && !origExtra(sim, target) {{
+          \t\t\t\t\t\treturn false
+          \t\t\t\t\t}}
+          \t\t\t\t\tlastCP = character.ComboPoints()
+          \t\t\t\t\treturn true
+          \t\t\t\t}}
+          \t\t\t}}
+          \t\t}}
+          \t}})
+          }}
+          '''
+              with open("sim/common/wotlk/zz_frostmourne_effects.go", "w") as f:
+                  f.write(proc_go)
           EOF
 
       - name: Build Full WoWSims Site & WebAssembly via Makefile
