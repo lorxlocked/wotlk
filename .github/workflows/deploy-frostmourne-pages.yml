@@ -38,34 +38,10 @@ jobs:
           go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
           echo "$HOME/go/bin" >> $GITHUB_PATH
 
-      - name: Apply Whitemane Frostmourne Class, Item & Path Patch
+      - name: Apply Whitemane Frostmourne Class & Item Patch
         run: |
           python3 - << 'EOF'
           import os, re, json
-
-          # 0. Fix GitHub Pages repo base path across single quotes, double quotes, and template literals
-          for cfg in ["vite.config.js", "vite.config.ts"]:
-              if os.path.exists(cfg):
-                  with open(cfg, "r") as f:
-                      c = f.read()
-                  c = (c.replace("'/wotlk/'", "'/wowsims335/wotlk/'")
-                        .replace('"/wotlk/"', '"/wowsims335/wotlk/"')
-                        .replace("`/wotlk/`", "`/wowsims335/wotlk/`"))
-                  with open(cfg, "w") as f:
-                      f.write(c)
-
-          for root, _, files in os.walk("ui"):
-              for fn in files:
-                  if fn.endswith((".ts", ".tsx", ".js", ".html")):
-                      p = os.path.join(root, fn)
-                      with open(p, "r", errors="ignore") as f:
-                          c = f.read()
-                      if "/wotlk/" in c:
-                          c = (c.replace("'/wotlk/", "'/wowsims335/wotlk/")
-                                .replace('"/wotlk/', '"/wowsims335/wotlk/')
-                                .replace("`/wotlk/", "`/wowsims335/wotlk/"))
-                          with open(p, "w") as f:
-                              f.write(c)
 
           # 1. Shadow Priest: Dynamic Glyph of Quick Pain & remove 1% mana return
           swp_path = "sim/priest/shadow_word_pain.go"
@@ -186,19 +162,13 @@ jobs:
       - name: Install Node Dependencies
         run: npm install
 
-      - name: Generate Protobufs & Build WebAssembly
+      - name: Build Full WoWSims Site & WebAssembly
         run: |
           make proto
           make items
-          npx vite build --base=/wowsims335/wotlk/
           make wasm
-          mkdir -p pages_out/wotlk/assets pages_out/assets
-          cp -r dist/wotlk/* pages_out/wotlk/
-          cp -r dist/wotlk/* pages_out/
-          cp -r assets/* pages_out/wotlk/assets/
-          cp -r assets/* pages_out/assets/
-          cp dist/wotlk/lib.wasm pages_out/wotlk/lib.wasm || true
-          cp dist/wotlk/lib.wasm pages_out/lib.wasm || true
+          npx vite build
+          cp -r assets dist/wotlk/assets || true
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
@@ -206,7 +176,7 @@ jobs:
       - name: Upload Pages Artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: 'pages_out'
+          path: 'dist/wotlk'
 
   deploy:
     environment:
