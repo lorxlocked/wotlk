@@ -127,16 +127,19 @@ jobs:
               put("StatSpirit", spi)
               put("StatSpellPower", sp)
               put("StatAttackPower", ap)
+              put("StatRangedAttackPower", ap)
               put("StatMeleeHit", hit)
+              put("StatSpellHit", hit)
               put("StatMeleeCrit", crit)
+              put("StatSpellCrit", crit)
               put("StatMeleeHaste", haste)
+              put("StatSpellHaste", haste)
               put("StatArmorPenetration", arp)
               put("StatExpertise", exp)
               return m
 
           red_sock = int(gem_enum.get("GemColorRed", 2))
           yellow_sock = int(gem_enum.get("GemColorYellow", 4))
-          blue_sock = int(gem_enum.get("GemColorBlue", 3))
 
           # 5. Inject Frostmourne Legendaries & Upgraded Items into db.json & Go
           db_path = "assets/database/db.json"
@@ -188,7 +191,6 @@ jobs:
                       if proc_text:
                           equip_notes[str(new_id)] = proc_text
 
-                      # Replace existing ID in db["items"] if updating an existing item like Val'anyr
                       db["items"] = [it for it in db["items"] if it.get("id") != new_id]
                       custom_items.append(clone)
 
@@ -307,6 +309,7 @@ jobs:
           with open("/tmp/fm_equip_notes.json", "r") as f:
               equip_notes = json.load(f)
 
+          # Omit duplicate WotLK mirror slots (SpellHit/SpellCrit/SpellHaste/RangedAP) from tooltips
           pretty_names = {
               "StatStrength": "Strength",
               "StatAgility": "Agility",
@@ -315,14 +318,9 @@ jobs:
               "StatSpirit": "Spirit",
               "StatSpellPower": "Spell Power",
               "StatAttackPower": "Attack Power",
-              "StatRangedAttackPower": "Ranged Attack Power",
-              "StatFeralAttackPower": "Feral Attack Power",
               "StatMeleeHit": "Hit Rating",
-              "StatSpellHit": "Spell Hit Rating",
               "StatMeleeCrit": "Critical Strike Rating",
-              "StatSpellCrit": "Spell Critical Strike Rating",
               "StatMeleeHaste": "Haste Rating",
-              "StatSpellHaste": "Spell Haste Rating",
               "StatExpertise": "Expertise Rating",
               "StatArmorPenetration": "Armor Penetration Rating",
               "StatDefense": "Defense Rating",
