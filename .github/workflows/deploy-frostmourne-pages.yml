@@ -38,10 +38,10 @@ jobs:
           go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
           echo "$HOME/go/bin" >> $GITHUB_PATH
 
-      - name: Apply Whitemane Frostmourne Class & Item Patch
+      - name: Apply Whitemane Frostmourne Go Class Reworks
         run: |
           python3 - << 'EOF'
-          import os, re, json
+          import os, re
 
           # 1. Shadow Priest: Dynamic Glyph of Quick Pain & remove 1% mana return
           swp_path = "sim/priest/shadow_word_pain.go"
@@ -77,10 +77,36 @@ jobs:
                   c = c.replace("paladin.DivineStorm.CD.Use(sim)", "paladin.DivineStorm.CD.Use(sim)" + hook)
               with open(ret_ds, "w") as f:
                   f.write(c)
+          EOF
 
-          # 4. Clean Atiesh & Inject Frostmourne Legendaries + Upgraded Items safely via template cloning
-          db_path = "assets/database/db.json"
-          if os.path.exists(db_path):
+      - name: Install Node Dependencies
+        run: npm install
+
+      - name: Build Full WoWSims Site & WebAssembly
+        run: |
+          make proto
+          make items
+          make wasm
+          if grep -q "^wotlk:" makefile; then
+            make wotlk
+          elif grep -q "^dist/wotlk:" makefile; then
+            make dist/wotlk
+          else
+            npm run build
+          fi
+          mkdir -p dist/wotlk/assets
+          cp -rn assets/* dist/wotlk/assets/ || true
+
+      - name: Inject Frostmourne Items, Glyph Text & Custom Hover Tooltips
+        run: |
+          python3 - << 'EOF'
+          import os, json
+
+          custom_entries = {}
+
+          for db_path in ["assets/database/db.json", "dist/wotlk/assets/database/db.json"]:
+              if not os.path.exists(db_path):
+                  continue
               with open(db_path, "r") as f:
                   db = json.load(f)
               if "items" in db:
@@ -105,6 +131,15 @@ jobs:
                               st[idx] = val
                       clone["stats"] = st
                       custom_items.append(clone)
+                      custom_entries[str(new_id)] = {
+                          "name": new_name,
+                          "ilvl": ilvl,
+                          "quality": clone.get("quality", 4),
+                          "minDmg": clone.get("minDmg", 0),
+                          "maxDmg": clone.get("maxDmg", 0),
+                          "speed": clone.get("weaponSpeed", 0),
+                          "stats": st
+                      }
 
                   make_clone("Val'anyr, Hammer of Ancient Kings", 231004, "Doomhammer", 245,
                              {0:0, 1:0, 2:58, 3:58, 4:0, 8:0, 9:39, 10:58, 15:621},
@@ -157,40 +192,94 @@ jobs:
 
               with open(db_path, "w") as f:
                   json.dump(db, f)
-          EOF
 
-      - name: Install Node Dependencies
-        run: npm install
+          # Update Glyph of SW:P tooltip text in JS bundles
+          for root, _, files in os.walk("dist/wotlk"):
+              for fn in files:
+                  if fn.endswith(".js"):
+                      p = os.path.join(root, fn)
+                      with open(p, "r", errors="ignore") as f:
+                          txt = f.read()
+                      if "The periodic damage ticks of your Shadow Word: Pain spell restore" in txt:
+                          txt = txt.replace(
+                              "The periodic damage ticks of your Shadow Word: Pain spell restore 1% of your base mana.",
+                              "[Frostmourne] Your Shadow Word: Pain periodic damage ticks now scale with your Spell Haste."
+                          )
+                          with open(p, "w") as f:
+                              f.write(txt)
 
-      - name: Generate All Spec HTML Pages & Build Client + WebAssembly
-        run: |
-          make proto
-          make items
-          # Generate spec index.html entrypoints from ui/index_template.html if makefile hasn't yet
-          python3 - << 'EOF'
-          import os, glob
-          tpl_path = "ui/index_template.html"
-          if os.path.exists(tpl_path):
-              with open(tpl_path, "r") as f:
-                  tpl = f.read()
-              for spec_dir in glob.glob("ui/*"):
-                  if os.path.isdir(spec_dir):
-                      spec = os.path.basename(spec_dir)
-                      if spec in ("core", "scss", "shared", "worker"):
-                          continue
-                      idx_file = os.path.join(spec_dir, "index.html")
-                      if not os.path.exists(idx_file):
-                          title = spec.replace("_", " ").title()
-                          html = tpl.replace("@@TITLE@@", f"WoWSims - {title}").replace("@@SPEC@@", spec)
-                          with open(idx_file, "w") as out:
-                              out.write(html)
+          # Inject custom WotLK tooltip overlay for custom Frostmourne item IDs across all HTML pages
+          tooltip_script = f"""
+          <script>
+          (function() {{
+            const FM_ITEMS = {json.dumps(custom_entries)};
+            const STAT_NAMES = {{
+              0: "Strength", 1: "Agility", 2: "Stamina", 3: "Intellect", 4: "Spirit",
+              8: "Hit Rating", 9: "Critical Strike Rating", 10: "Haste Rating",
+              15: "Spell Power", 16: "Attack Power", 23: "Armor Penetration Rating"
+            }};
+            let tip = null;
+            function ensureTip() {{
+              if (!tip) {{
+                tip = document.createElement('div');
+                tip.style.cssText = 'position:fixed;z-index:999999;pointer-events:none;background:rgba(12,16,28,0.96);border:1px solid #5c6b8a;border-radius:4px;padding:8px 10px;color:#fff;font:12px/1.4 Arial,sans-serif;max-width:290px;box-shadow:0 4px 12px rgba(0,0,0,0.7);display:none;';
+                document.body.appendChild(tip);
+              }}
+              return tip;
+            }}
+            document.addEventListener('mouseover', function(e) {{
+              const a = e.target.closest('a[href*="item="], [data-wowhead*="item="]');
+              if (!a) return;
+              const src = (a.getAttribute('data-wowhead') || '') + ' ' + (a.getAttribute('href') || '');
+              const m = src.match(/item=(\\d+)/);
+              if (!m || !FM_ITEMS[m[1]]) return;
+              const it = FM_ITEMS[m[1]];
+              const color = it.quality === 5 ? '#ff8000' : '#a335ee';
+              let html = '<div style="font-weight:bold;font-size:13px;color:' + color + '">' + it.name + '</div>';
+              html += '<div style="color:#ffd100">Item Level ' + it.ilvl + '</div>';
+              if (it.minDmg && it.maxDmg) {{
+                html += '<div style="display:flex;justify-content:space-between;gap:16px"><span>' + it.minDmg + ' - ' + it.maxDmg + ' Damage</span><span>Speed ' + Number(it.speed).toFixed(2) + '</span></div>';
+              }}
+              for (const [idx, label] of Object.entries(STAT_NAMES)) {{
+                const val = it.stats[idx];
+                if (val && val > 0) {{
+                  if (Number(idx) >= 8) {{
+                    html += '<div style="color:#1eff00">Equip: Increases ' + label.toLowerCase() + ' by ' + val + '.</div>';
+                  }} else {{
+                    html += '<div>+' + val + ' ' + label + '</div>';
+                  }}
+                }}
+              }}
+              const el = ensureTip();
+              el.innerHTML = html;
+              el.style.display = 'block';
+            }});
+            document.addEventListener('mousemove', function(e) {{
+              if (tip && tip.style.display === 'block') {{
+                tip.style.left = Math.min(window.innerWidth - 310, e.clientX + 14) + 'px';
+                tip.style.top = Math.min(window.innerHeight - 180, e.clientY + 14) + 'px';
+              }}
+            }});
+            document.addEventListener('mouseout', function(e) {{
+              if (tip && e.target.closest('a[href*="item="], [data-wowhead*="item="]')) {{
+                tip.style.display = 'none';
+              }}
+            }});
+          }})();
+          </script>
+          """
+          for root, _, files in os.walk("dist/wotlk"):
+              for fn in files:
+                  if fn.endswith(".html"):
+                      hp = os.path.join(root, fn)
+                      with open(hp, "r", errors="ignore") as f:
+                          html = f.read()
+                      if "FM_ITEMS" not in html and "</body>" in html:
+                          html = html.replace("</body>", tooltip_script + "\n</body>")
+                          with open(hp, "w") as f:
+                              f.write(html)
           EOF
-          npm run build || npx vite build
-          mkdir -p dist/wotlk/assets
-          cp -r assets/* dist/wotlk/assets/
-          make wasm
-          ls -la dist/wotlk/
-          ls -la dist/wotlk/shadow_priest/ || true
+          ls -lh dist/wotlk/lib.wasm
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
