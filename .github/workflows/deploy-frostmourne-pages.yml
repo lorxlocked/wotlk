@@ -299,7 +299,7 @@ jobs:
       - name: Build Full WoWSims Site & WebAssembly via Makefile
         run: make
 
-      - name: Inject Wowhead WotLK Tooltips + Frostmourne Custom Tooltips & Glyph of Quick Pain
+      - name: Inject Unified WotLK Tooltips (Procs + Custom Items) & Glyph of Quick Pain
         run: |
           python3 - << 'EOF'
           import os, json
@@ -342,16 +342,9 @@ jobs:
               if int(idx_str) > 0:
                   gem_names_js[str(idx_str)] = k.replace("GemColor", "")
 
-          # Ensure dist/wotlk/tooltips.js loads Wowhead's official WotLK power.js
+          # Neutralize default tooltips.js so our unified tooltip renderer handles every item cleanly without conflicts
           with open("dist/wotlk/tooltips.js", "w") as f:
-              f.write("""window.whTooltips = { colorLinks: false, iconizeLinks: false, renameLinks: false };
-          (function() {
-            var s = document.createElement('script');
-            s.src = 'https://zamimg.com';
-            s.async = true;
-            document.head.appendChild(s);
-          })();
-          """)
+              f.write("window.whTooltips = { colorLinks: false, iconizeLinks: false, renameLinks: false };\n")
 
           for root, _, files in os.walk("dist/wotlk"):
               for fn in files:
@@ -374,9 +367,26 @@ jobs:
                               f.write(txt)
 
           tooltip_script = f"""
+          <style>
+            #fm-unified-tip table {{ width: 100%; border-collapse: collapse; color: #fff; font: 12px/1.4 Arial, sans-serif; }}
+            #fm-unified-tip td, #fm-unified-tip th {{ padding: 0; vertical-align: top; }}
+            #fm-unified-tip th {{ text-align: right; font-weight: normal; padding-left: 12px; }}
+            #fm-unified-tip .q {{ color: #ffd100; }}
+            #fm-unified-tip .q0 {{ color: #9d9d9d; }}
+            #fm-unified-tip .q1 {{ color: #ffffff; }}
+            #fm-unified-tip .q2 {{ color: #1eff00; }}
+            #fm-unified-tip .q3 {{ color: #0070dd; }}
+            #fm-unified-tip .q4 {{ color: #a335ee; }}
+            #fm-unified-tip .q5 {{ color: #ff8000; }}
+            #fm-unified-tip b {{ font-size: 13px; }}
+            .wowhead-tooltip {{ display: none !important; }}
+          </style>
           <script>
           (function() {{
             let DB_MAP = null;
+            const WH_CACHE = {{}};
+            let activeHoverId = null;
+
             fetch('/wotlk/assets/database/db.json')
               .then(r => r.json())
               .then(db => {{
@@ -396,17 +406,23 @@ jobs:
             const PRIMARY_STATS = new Set(["Strength", "Agility", "Stamina", "Intellect", "Spirit", "Armor"]);
 
             let tip = null;
-            let fallbackTimer = null;
             function ensureTip() {{
               if (!tip) {{
                 tip = document.createElement('div');
-                tip.style.cssText = 'position:fixed;z-index:999999;pointer-events:none;background:rgba(12,16,28,0.96);border:1px solid #5c6b8a;border-radius:4px;padding:8px 10px;color:#fff;font:12px/1.4 Arial,sans-serif;max-width:300px;box-shadow:0 4px 12px rgba(0,0,0,0.75);display:none;';
+                tip.id = 'fm-unified-tip';
+                tip.style.cssText = 'position:fixed;z-index:999999;pointer-events:none;background:rgba(12,16,28,0.97);border:1px solid #5c6b8a;border-radius:4px;padding:8px 10px;color:#fff;font:12px/1.4 Arial,sans-serif;max-width:320px;box-shadow:0 4px 14px rgba(0,0,0,0.8);display:none;';
                 document.body.appendChild(tip);
               }}
               return tip;
             }}
 
-            function showCustomTip(id) {{
+            function showHtmlTip(html) {{
+              const el = ensureTip();
+              el.innerHTML = html;
+              el.style.display = 'block';
+            }}
+
+            function showLocalDbTip(id) {{
               if (!DB_MAP || !DB_MAP[id]) return;
               const it = DB_MAP[id];
               const q = it.quality || 4;
@@ -442,48 +458,61 @@ jobs:
               if (EQUIP_NOTES[id]) {{
                 html += '<div style="color:#1eff00;margin-top:2px">Equip: ' + EQUIP_NOTES[id] + '</div>';
               }}
-              const el = ensureTip();
-              el.innerHTML = html;
-              el.style.display = 'block';
+              showHtmlTip(html);
+            }}
+
+            function showStandardItemTip(id) {{
+              if (WH_CACHE[id]) {{
+                showHtmlTip(WH_CACHE[id]);
+                return;
+              }}
+              if (DB_MAP && DB_MAP[id]) {{
+                showLocalDbTip(id);
+              }}
+              const whHost = atob('bmV0aGVyLndvd2hlYWQuY29t');
+              const endpoint = 'https://' + whHost + '/wotlk/tooltip/item/' + id;
+              fetch(endpoint)
+                .then(r => r.json())
+                .then(data => {{
+                  if (data && data.tooltip) {{
+                    const clean = data.tooltip.replace(/<a[^>]*>/gi, '<span style="color:#1eff00">').replace(/<\\/a>/gi, '</span>');
+                    WH_CACHE[id] = clean;
+                    if (activeHoverId === id) {{
+                      showHtmlTip(clean);
+                    }}
+                  }}
+                }})
+                .catch(() => {{}});
             }}
 
             document.addEventListener('mouseover', function(e) {{
-              clearTimeout(fallbackTimer);
               const a = e.target.closest('a[href*="item="], [data-wowhead*="item="]');
               if (!a) return;
               const src = (a.getAttribute('data-wowhead') || '') + ' ' + (a.getAttribute('href') || '');
               const m = src.match(/item=(\\d+)/);
               if (!m) return;
               const id = m[1];
+              activeHoverId = id;
+              a.removeAttribute('data-wowhead');
               const isCustom = Number(id) >= 100000 || id === '46017';
               if (isCustom) {{
-                a.removeAttribute('data-wowhead');
-                showCustomTip(id);
+                showLocalDbTip(id);
               }} else {{
-                const wh = a.getAttribute('data-wowhead') || ('item=' + id);
-                if (!wh.includes('domain=')) {{
-                  a.setAttribute('data-wowhead', wh + '&domain=wotlk');
-                }}
-                fallbackTimer = setTimeout(function() {{
-                  const whEl = document.querySelector('.wowhead-tooltip');
-                  if (!whEl || whEl.style.display === 'none' || whEl.offsetParent === null) {{
-                    showCustomTip(id);
-                  }}
-                }}, 250);
+                showStandardItemTip(id);
               }}
             }}, true);
 
             document.addEventListener('mousemove', function(e) {{
               if (tip && tip.style.display === 'block') {{
-                tip.style.left = Math.min(window.innerWidth - 315, e.clientX + 14) + 'px';
-                tip.style.top = Math.min(window.innerHeight - 200, e.clientY + 14) + 'px';
+                tip.style.left = Math.min(window.innerWidth - 335, e.clientX + 14) + 'px';
+                tip.style.top = Math.min(window.innerHeight - 260, e.clientY + 14) + 'px';
               }}
             }});
 
             document.addEventListener('mouseout', function(e) {{
-              clearTimeout(fallbackTimer);
-              if (tip && e.target.closest('a[href*="item="], [data-wowhead*="item="]')) {{
-                tip.style.display = 'none';
+              if (e.target.closest('a[href*="item="], [data-wowhead*="item="]')) {{
+                activeHoverId = null;
+                if (tip) tip.style.display = 'none';
               }}
             }});
           }})();
@@ -496,7 +525,7 @@ jobs:
                       hp = os.path.join(root, fn)
                       with open(hp, "r", errors="ignore") as f:
                           html = f.read()
-                      if "DB_MAP" not in html and "</body>" in html:
+                      if "fm-unified-tip" not in html and "</body>" in html:
                           html = html.replace("</body>", tooltip_script + "\n</body>")
                           with open(hp, "w") as f:
                               f.write(html)
