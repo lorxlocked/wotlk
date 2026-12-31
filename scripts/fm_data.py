@@ -1,0 +1,474 @@
+import os
+import re
+import json
+import sys
+
+mode = sys.argv[1] if len(sys.argv) > 1 else "pre_build"
+
+def get_mod_path():
+    if os.path.exists("go.mod"):
+        for line in open("go.mod"):
+            if line.startswith("module "):
+                return line.split()[1].strip()
+    return "github.com"
+
+if mode == "pre_items":
+    for root, _, files in os.walk("tools/database"):
+        for fn in files:
+            if fn.endswith(".go"):
+                p = os.path.join(root, fn)
+                txt = open(p).read()
+                orig = txt
+                txt = txt.replace("proto.ItemQuality_ItemQualityEpic", "proto.ItemQuality_ItemQualityRare")
+                txt = re.sub(r"(\bIlvl\s*<\s*)(200|205|210|213)\b", r"\g<1>187", txt)
+                if txt != orig:
+                    open(p, "w").write(txt)
+    sys.exit(0)
+
+if mode == "write_enum_dumper":
+    mod = get_mod_path()
+    code = (
+        'package main\nimport (\n\t"encoding/json"\n\t"os"\n\t"' + mod + '/sim/core/proto"\n)\n'
+        'func main() {\n\tout := map[string]interface{}{\n'
+        '\t\t"stats": proto.Stat_value,\n\t\t"statNames": proto.Stat_name,\n'
+        '\t\t"gems": proto.GemColor_value,\n\t\t"gemNames": proto.GemColor_name,\n\t}\n'
+        '\tb, _ := json.Marshal(out)\n\tos.WriteFile("/tmp/fm_enums.json", b, 0644)\n}\n'
+    )
+    open("dump_enums.go", "w").write(code)
+    sys.exit(0)
+
+# Class reworks
+swp = "sim/priest/shadow_word_pain.go"
+if os.path.exists(swp):
+    c = open(swp).read()
+    if "AffectedByCastSpeed" not in c:
+        c = re.sub(
+            r"(TickLength:\s*time\.Second\s*\*\s*3,)",
+            r"\1\n\t\t\tAffectedByCastSpeed: priest.HasMajorGlyph(proto.PriestMajorGlyph_GlyphOfShadowWordPain),",
+            c,
+        )
+    c = re.sub(r"if priest\.HasMajorGlyph\(proto\.PriestMajorGlyph_GlyphOfShadowWordPain\) \{[^}]*\}", "", c, flags=re.S)
+    open(swp, "w").write(c)
+
+for sp_file in ["sim/druid/starfire.go", "sim/druid/wrath.go"]:
+    if os.path.exists(sp_file):
+        c = open(sp_file).read()
+        c = re.sub(r"(BonusCoefficient:\s*)([0-9.]+)", lambda m: f"{m.group(1)}{float(m.group(2))*1.12:.4f}", c)
+        open(sp_file, "w").write(c)
+
+ret_ds = "sim/paladin/divine_storm.go"
+if os.path.exists(ret_ds):
+    c = open(ret_ds).read()
+    hook = '\n\t\tif paladin.Talents.Fanaticism > 0 && sim.RandomFloat("Fanaticism DS Reset") < 0.20 {\n\t\t\tpaladin.DivineStorm.CD.Reset()\n\t\t}\n'
+    if "Fanaticism DS Reset" not in c:
+        c = c.replace("paladin.DivineStorm.CD.Use(sim)", "paladin.DivineStorm.CD.Use(sim)" + hook)
+    open(ret_ds, "w").write(c)
+
+enums = json.load(open("/tmp/fm_enums.json"))
+stat_enum = enums["stats"]
+gem_enum = enums["gems"]
+
+def put_stat(m, k, v):
+    if v and k in stat_enum:
+        m[int(stat_enum[k])] = v
+
+def build_stats(str_v=0, agi=0, sta=0, intel=0, spi=0, sp=0, ap=0, hit=0, crit=0, haste=0, arp=0, exp=0):
+    m = {}
+    for k, v in [
+        ("StatStrength", str_v), ("StatAgility", agi), ("StatStamina", sta), ("StatIntellect", intel),
+        ("StatSpirit", spi), ("StatSpellPower", sp), ("StatAttackPower", ap), ("StatRangedAttackPower", ap),
+        ("StatMeleeHit", hit), ("StatSpellHit", hit), ("StatMeleeCrit", crit), ("StatSpellCrit", crit),
+        ("StatMeleeHaste", haste), ("StatSpellHaste", haste), ("StatArmorPenetration", arp), ("StatExpertise", exp),
+    ]:
+        put_stat(m, k, v)
+    return m
+
+LUA_MOD_MAP = {
+    "ITEM_MOD_STRENGTH_SHORT": ["StatStrength"], "ITEM_MOD_AGILITY_SHORT": ["StatAgility"],
+    "ITEM_MOD_STAMINA_SHORT": ["StatStamina"], "ITEM_MOD_INTELLECT_SHORT": ["StatIntellect"],
+    "ITEM_MOD_SPIRIT_SHORT": ["StatSpirit"], "ITEM_MOD_SPELL_POWER_SHORT": ["StatSpellPower"],
+    "ITEM_MOD_ATTACK_POWER_SHORT": ["StatAttackPower", "StatRangedAttackPower"],
+    "ITEM_MOD_HIT_RATING_SHORT": ["StatMeleeHit", "StatSpellHit"],
+    "ITEM_MOD_CRIT_RATING_SHORT": ["StatMeleeCrit", "StatSpellCrit"],
+    "ITEM_MOD_HASTE_RATING_SHORT": ["StatMeleeHaste", "StatSpellHaste"],
+    "ITEM_MOD_ARMOR_PENETRATION_RATING_SHORT": ["StatArmorPenetration"],
+    "ITEM_MOD_EXPERTISE_RATING_SHORT": ["StatExpertise"],
+    "ITEM_MOD_DEFENSE_SKILL_RATING_SHORT": ["StatDefense"],
+    "ITEM_MOD_DODGE_RATING_SHORT": ["StatDodge"], "ITEM_MOD_PARRY_RATING_SHORT": ["StatParry"],
+    "ITEM_MOD_BLOCK_RATING_SHORT": ["StatBlock"], "ITEM_MOD_BLOCK_VALUE_SHORT": ["StatBlockValue"],
+    "ITEM_MOD_RESILIENCE_RATING_SHORT": ["StatResilience"], "ITEM_MOD_POWER_REGEN0_SHORT": ["StatMP5"],
+    "RESISTANCE0_NAME": ["StatArmor"],
+}
+GEM_MAP = {
+    "EMPTY_SOCKET_META": int(gem_enum.get("GemColorMeta", 1)),
+    "EMPTY_SOCKET_RED": int(gem_enum.get("GemColorRed", 2)),
+    "EMPTY_SOCKET_YELLOW": int(gem_enum.get("GemColorYellow", 4)),
+    "EMPTY_SOCKET_BLUE": int(gem_enum.get("GemColorBlue", 8)),
+}
+red_sock = GEM_MAP["EMPTY_SOCKET_RED"]
+yellow_sock = GEM_MAP["EMPTY_SOCKET_YELLOW"]
+armor_idx = int(stat_enum.get("StatArmor", 18))
+
+def parse_lua_table(text):
+    idx = text.find("{")
+    if idx == -1:
+        return {}
+    n = len(text)
+    def skip_ws(i):
+        while i < n:
+            if text[i].isspace() or text[i] in ",;":
+                i += 1
+            elif text[i:i+2] == "--":
+                nl = text.find("\n", i)
+                i = n if nl == -1 else nl + 1
+            else:
+                break
+        return i
+    def parse_val(i):
+        i = skip_ws(i)
+        if i >= n:
+            return None, i
+        ch = text[i]
+        if ch == "{":
+            i += 1
+            d, arr_idx = {}, 1
+            while True:
+                i = skip_ws(i)
+                if i >= n or text[i] == "}":
+                    return d, i + 1
+                if text[i] == "[":
+                    i += 1
+                    k, i = parse_val(i)
+                    i = skip_ws(i)
+                    if i < n and text[i] == "]": i += 1
+                    i = skip_ws(i)
+                    if i < n and text[i] == "=": i += 1
+                    v, i = parse_val(i)
+                    d[k] = v
+                else:
+                    v, i = parse_val(i)
+                    d[arr_idx] = v
+                    arr_idx += 1
+        elif ch in ('"', "'"):
+            q = ch
+            i += 1
+            out = []
+            while i < n and text[i] != q:
+                if text[i] == "\\" and i + 1 < n:
+                    out.append(text[i + 1])
+                    i += 2
+                else:
+                    out.append(text[i])
+                    i += 1
+            return "".join(out), i + 1
+        else:
+            m = re.match(r"[-0-9.]+|true|false|nil", text[i:])
+            if m:
+                tok = m.group(0)
+                i += len(tok)
+                if tok == "true": return True, i
+                if tok == "false": return False, i
+                if tok == "nil": return None, i
+                return (float(tok) if "." in tok else int(tok)), i
+            return None, i + 1
+    res, _ = parse_val(idx)
+    return res if isinstance(res, dict) else {}
+
+dump_items = {}
+for cand in ["FMItemDumper.lua", "assets/database/FMItemDumper.lua", "scripts/FMItemDumper.lua"]:
+    if os.path.exists(cand):
+        dump_items = parse_lua_table(open(cand, encoding="utf-8", errors="ignore").read())
+        print(f"Loaded {len(dump_items)} items from {cand}")
+        break
+
+ui_proto_txt = open("proto/ui.proto").read() if os.path.exists("proto/ui.proto") else ""
+has_scaling = "scalingOptions" in ui_proto_txt or "scaling_options" in ui_proto_txt
+
+db_path = "assets/database/db.json"
+go_init_lines, custom_tooltips, upgrade_groups = [], {}, {}
+
+def add_variant(g_key, item_id, ilvl, quality, label):
+    grp = upgrade_groups.setdefault(g_key, [])
+    if not any(x["id"] == item_id for x in grp):
+        grp.append({"id": item_id, "ilvl": ilvl, "quality": quality, "label": label})
+
+db = json.load(open(db_path))
+db["items"] = [it for it in db["items"] if "Atiesh" not in it.get("name", "")]
+
+ulduar_revert = {252: 239, 239: 226, 232: 226, 225: 219}
+for it in db["items"]:
+    iid, old_ilvl = it.get("id", 0), it.get("ilvl", 0)
+    if 45000 <= iid <= 46350 and iid != 46017 and old_ilvl in ulduar_revert:
+        new_ilvl = ulduar_revert[old_ilvl]
+        s_scale = 2.0 ** ((new_ilvl - old_ilvl) / 32.0)
+        d_scale = 2.0 ** ((new_ilvl - old_ilvl) / 64.0)
+        it["ilvl"] = new_ilvl
+        st, fixes = it.get("stats", []), []
+        for idx, val in enumerate(st):
+            if val and val > 0 and idx != armor_idx:
+                nv = max(1, int(round(val * s_scale)))
+                st[idx] = nv
+                fixes.append(f"\t\t\tit.Stats[{idx}] = {float(nv)}")
+        dfix = ""
+        if it.get("weaponDamageMin"):
+            it["weaponDamageMin"] = max(1, int(round(it["weaponDamageMin"] * d_scale)))
+            dfix += f"\n\t\t\tit.WeaponDamageMin = {float(it['weaponDamageMin'])}"
+        if it.get("weaponDamageMax"):
+            it["weaponDamageMax"] = max(1, int(round(it["weaponDamageMax"] * d_scale)))
+            dfix += f"\n\t\t\tit.WeaponDamageMax = {float(it['weaponDamageMax'])}"
+        if fixes or dfix:
+            go_init_lines.append(f"\tif base, ok := ByID[{iid}]; ok {{\n\t\t\tit := base\n\t\t\tit.Ilvl = {new_ilvl}{dfix}\n" + "\n".join(fixes) + f"\n\t\t\tByID[{iid}] = it\n\t\t}}")
+
+base_by_name = {}
+for it in db["items"]:
+    if it.get("name"):
+        base_by_name.setdefault(it["name"], it)
+
+custom_items = []
+arr_len = max(len(base_by_name.get("Val'anyr, Hammer of Ancient Kings", {}).get("stats", [])), max(stat_enum.values(), default=35) + 1)
+
+def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None, min_dmg=None, max_dmg=None, speed=None, sockets=None, socket_bonus=None, tip_lines=None, proc_text=None):
+    clone = json.loads(json.dumps(base_it))
+    clone.update({"id": new_id, "name": new_name, "ilvl": ilvl})
+    if quality is not None: clone["quality"] = quality
+    if icon and "icon" in clone: clone["icon"] = icon
+    if min_dmg is not None and "weaponDamageMin" in clone: clone["weaponDamageMin"] = min_dmg
+    if max_dmg is not None and "weaponDamageMax" in clone: clone["weaponDamageMax"] = max_dmg
+    if speed is not None and "weaponSpeed" in clone: clone["weaponSpeed"] = speed
+
+    st = [0] * arr_len
+    for idx, val in stats_map.items():
+        if idx < len(st): st[idx] = val
+    clone["stats"] = st
+
+    if sockets is not None: clone["gemSockets"] = sockets
+    if socket_bonus is not None:
+        sb = [0] * arr_len
+        for idx, val in socket_bonus.items():
+            if idx < len(sb): sb[idx] = val
+        clone["socketBonus"] = sb
+
+    if tip_lines: custom_tooltips[str(new_id)] = {"lines": tip_lines, "quality": quality or 4}
+    elif proc_text: custom_tooltips[str(new_id)] = {"proc": proc_text, "quality": quality or 4}
+
+    if new_name == base_it.get("name"):
+        g_key = f"{new_name}::{base_it.get('type', '')}::{base_it.get('armorType', '')}::{base_it.get('weaponType', '')}"
+        b_ilvl, b_qual = base_it.get("ilvl", 200), base_it.get("quality", 4)
+        b_lbl = f"{b_ilvl} Blue" if (b_qual == 3 and ilvl == b_ilvl) else f"Base ({b_ilvl})"
+        n_lbl = f"{ilvl} Epic" if (b_qual == 3 and quality == 4 and ilvl == b_ilvl) else f"ilvl {ilvl}"
+        add_variant(g_key, base_it["id"], b_ilvl, b_qual, b_lbl)
+        add_variant(g_key, new_id, ilvl, quality or 4, n_lbl)
+
+    custom_items[:] = [ci for ci in custom_items if ci.get("id") != new_id]
+    custom_items.append(clone)
+
+    s_lines = "\n".join(f"\t\tit.Stats[{idx}] = {float(val)}" for idx, val in stats_map.items() if val)
+    d_lines = ""
+    if min_dmg is not None: d_lines += f"\n\t\tit.WeaponDamageMin = {float(min_dmg)}"
+    if max_dmg is not None: d_lines += f"\n\t\tit.WeaponDamageMax = {float(max_dmg)}"
+    if speed is not None: d_lines += f"\n\t\tit.SwingSpeed = {float(speed)}"
+    if sockets is not None:
+        d_lines += f"\n\t\tit.GemSockets = []proto.GemColor{{{', '.join(f'proto.GemColor({s})' for s in sockets)}}}"
+    if socket_bonus is not None:
+        sb_l = "\n".join(f"\t\tit.SocketBonus[{idx}] = {float(val)}" for idx, val in socket_bonus.items() if val)
+        d_lines += f"\n\t\tit.SocketBonus = stats.Stats{{}}\n{sb_l}"
+
+    go_init_lines.append(f'\tif base, ok := ByID[{base_it["id"]}]; ok {{\n\t\tit := base\n\t\tit.ID = {new_id}\n\t\tit.Name = "{new_name}"\n\t\tit.Ilvl = {ilvl}\n\t\tit.Stats = stats.Stats{{}}{d_lines}\n{s_lines}\n\t\tByID[{new_id}] = it\n\t}}')
+
+for k_id, entry in dump_items.items():
+    if not isinstance(entry, dict): continue
+    cid = entry.get("id") or (int(k_id) if isinstance(k_id, int) else None)
+    cname, cclass = entry.get("name", ""), entry.get("class", "")
+    cilvl, cqual = entry.get("ilvl", 0), entry.get("quality", 4)
+    if not cid or not cname or cclass not in {"Armor", "Weapon"} or cilvl < 187: continue
+    base_it = base_by_name.get(cname)
+    if not base_it: continue
+
+    s_map, sockets, sb_map, clean_lines = {}, [], {}, []
+    raw_stats = entry.get("stats") or {}
+    if isinstance(raw_stats, dict):
+        for mk, mv in raw_stats.items():
+            if mk in LUA_MOD_MAP and isinstance(mv, (int, float)) and mv > 0:
+                for pn in LUA_MOD_MAP[mk]: put_stat(s_map, pn, int(round(mv)))
+        for sk, sev in GEM_MAP.items():
+            for _ in range(int(raw_stats.get(sk, 0) or 0)): sockets.append(sev)
+
+    min_dmg = max_dmg = speed = None
+    raw_tip = entry.get("tooltip") or {}
+    if isinstance(raw_tip, dict):
+        for _, lo in sorted(raw_tip.items(), key=lambda x: int(x[0]) if str(x[0]).isdigit() else 999):
+            if not isinstance(lo, dict): continue
+            lt = re.sub(r"\|c[0-9a-fA-F]{8}|\|r", "", lo.get("left", "")).strip()
+            rt = re.sub(r"\|c[0-9a-fA-F]{8}|\|r", "", lo.get("right", "")).strip()
+            if not lt or "haven't collected this appearance" in lt: continue
+            clean_lines.append({"left": lt, "right": rt})
+            dm = re.match(r"^(\d+)\s*-\s*(\d+)\s+Damage$", lt)
+            if dm: min_dmg, max_dmg = int(dm.group(1)), int(dm.group(2))
+            sm = re.match(r"^Speed\s+([0-9.]+)$", rt)
+            if sm: speed = float(sm.group(1))
+            sbm = re.match(r"^Socket Bonus:\s*\+(\d+)\s+(.+)$", lt)
+            if sbm:
+                sv, sl = int(sbm.group(1)), sbm.group(2).strip().lower()
+                for kw, pns in [
+                    ("strength", ["StatStrength"]), ("agility", ["StatAgility"]), ("stamina", ["StatStamina"]),
+                    ("intellect", ["StatIntellect"]), ("spirit", ["StatSpirit"]), ("spell power", ["StatSpellPower"]),
+                    ("attack power", ["StatAttackPower", "StatRangedAttackPower"]),
+                    ("hit", ["StatMeleeHit", "StatSpellHit"]), ("crit", ["StatMeleeCrit", "StatSpellCrit"]),
+                    ("haste", ["StatMeleeHaste", "StatSpellHaste"]), ("armor penetration", ["StatArmorPenetration"]),
+                    ("expertise", ["StatExpertise"]), ("defense", ["StatDefense"]), ("dodge", ["StatDodge"]),
+                    ("parry", ["StatParry"]), ("mana per 5", ["StatMP5"]),
+                ]:
+                    if kw in sl:
+                        for pn in pns: put_stat(sb_map, pn, sv)
+
+    icon_name = entry.get("icon", "").split("\\")[-1].lower() or None
+    register_item(base_it, cid, cname, cilvl, cqual, s_map, icon=icon_name, min_dmg=min_dmg, max_dmg=max_dmg, speed=speed, sockets=sockets or None, socket_bonus=sb_map or None, tip_lines=clean_lines or None)
+
+if "Betrayer of Humanity" in base_by_name:
+    register_item(base_by_name["Betrayer of Humanity"], 230031, "Armata Strigoi", 232, 5, build_stats(str_v=131, sta=139, crit=81, arp=64), icon="inv_axe_2h_artifactmaw_d_05", min_dmg=673, max_dmg=1008, speed=3.6, sockets=[red_sock, yellow_sock], socket_bonus=build_stats(str_v=6), proc_text="Chance on hit: A forgotten soul is bound to your will. When 4 Forgotten Souls are accumulated, they will release, triggering an instant weapon attack.")
+if "Envoy of Mortality" in base_by_name:
+    register_item(base_by_name["Envoy of Mortality"], 250005, "Stormcoil", 232, 5, build_stats(agi=38, sta=38, ap=50, crit=26, haste=23), icon="inv_firearm_2h_artifactlegion_d_01", min_dmg=449, max_dmg=637, speed=2.9, sockets=[])
+if "Val'anyr, Hammer of Ancient Kings" in base_by_name:
+    register_item(base_by_name["Val'anyr, Hammer of Ancient Kings"], 46017, "Val'anyr, Hammer of Ancient Kings", 245, 5, build_stats(sta=55, intel=57, sp=621, crit=50, haste=49), min_dmg=97, max_dmg=310, speed=1.8, sockets=[], proc_text="Your healing spells have a chance to cause Blessing of Ancient Kings for 15 sec allowing your heals to shield the target absorbing damage equal to 15% of the amount healed.")
+    register_item(base_by_name["Val'anyr, Hammer of Ancient Kings"], 231004, "Doomhammer", 245, 5, build_stats(sta=58, intel=58, haste=58, crit=39, sp=621), icon="inv_mace_1h_doomhammer", min_dmg=357, max_dmg=666, speed=2.6, sockets=[yellow_sock], socket_bonus=build_stats(crit=4), proc_text="Gives your Flame Shock periodic damage tick a 20% chance to reset the cooldown of your Lava Burst spell and making it an instant cast.")
+if "Journey's End" in base_by_name:
+    register_item(base_by_name["Journey's End"], 228858, "Embersoul, Scythe of the Cat God", 245, 5, build_stats(agi=130, sta=142, ap=177, crit=98, arp=92), icon="inv_staff_2h_artifactelune_d_04", min_dmg=761, max_dmg=1080, speed=3.6, sockets=[red_sock], socket_bonus=build_stats(agi=8), proc_text="Your finishing moves restore 4 energy per combo point spent.")
+
+custom_ids = {ci["id"] for ci in custom_items}
+db["items"] = [it for it in db["items"] if it.get("id") not in custom_ids] + custom_items
+
+if has_scaling:
+    id_map = {it["id"]: it for it in db["items"]}
+    for variants in upgrade_groups.values():
+        s_opts = {str(i): {"id": v["id"], "ilvl": v["ilvl"]} for i, v in enumerate(sorted(variants, key=lambda x: (x["ilvl"], x["quality"])))}
+        for v in variants:
+            if v["id"] in id_map: id_map[v["id"]]["scalingOptions"] = s_opts
+
+json.dump(db, open(db_path, "w"))
+json.dump(custom_tooltips, open("/tmp/fm_custom_tips.json", "w"))
+json.dump(upgrade_groups, open("/tmp/fm_upgrade_groups.json", "w"))
+
+mod_path = get_mod_path()
+if os.path.isdir("sim/core/items") and go_init_lines:
+    open("sim/core/items/zz_frostmourne_items.go", "w").write(f'package items\n\nimport (\n\t"{mod_path}/sim/core/proto"\n\t"{mod_path}/sim/core/stats"\n)\n\nfunc init() {{\n' + "\n".join(go_init_lines) + "\n}\n")
+
+if os.path.isdir("sim/common/wotlk"):
+    proc_go = f'''package wotlk
+
+import (
+\t"time"
+
+\t"{mod_path}/sim/core"
+)
+
+func init() {{
+\tcore.NewItemEffect(230031, func(agent core.Agent) {{
+\t\tcharacter := agent.GetCharacter()
+\t\tprocSpell := character.RegisterSpell(core.SpellConfig{{
+\t\t\tActionID:    core.ActionID{{ItemID: 230031}},
+\t\t\tSpellSchool: core.SpellSchoolPhysical,
+\t\t\tProcMask:    core.ProcMaskMeleeMHSpecial,
+\t\t\tFlags:       core.SpellFlagMeleeMetrics | core.SpellFlagIncludeTargetBonusDamage | core.SpellFlagNoOnCastComplete,
+\t\t\tDamageMultiplier: 1,
+\t\t\tCritMultiplier:   character.DefaultMeleeCritMultiplier(),
+\t\t\tThreatMultiplier: 1,
+\t\t\tApplyEffects: func(sim *core.Simulation, target *core.Unit, spell *core.Spell) {{
+\t\t\t\tbaseDamage := character.MHWeaponDamage(sim, spell.MeleeAttackPower()) + spell.BonusWeaponDamage()
+\t\t\t\tspell.CalcAndDealDamage(sim, target, baseDamage, spell.OutcomeMeleeWeaponSpecialHitAndCrit)
+\t\t\t}},
+\t\t}})
+\t\tsoulAura := character.RegisterAura(core.Aura{{
+\t\t\tLabel:     "Forgotten Soul",
+\t\t\tActionID:  core.ActionID{{SpellID: 230032}},
+\t\t\tDuration:  time.Second * 30,
+\t\t\tMaxStacks: 4,
+\t\t}})
+\t\tcharacter.RegisterAura(core.Aura{{
+\t\t\tLabel:    "Armata Strigoi Trigger",
+\t\t\tDuration: core.NeverExpires,
+\t\t\tOnReset: func(aura *core.Aura, sim *core.Simulation) {{ aura.Activate(sim) }},
+\t\t\tOnSpellHitDealt: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell, result *core.SpellResult) {{
+\t\t\t\tif !result.Landed() || !spell.ProcMask.Matches(core.ProcMaskMelee) || spell.ActionID.ItemID == 230031 {{ return }}
+\t\t\t\tif sim.RandomFloat("Armata Strigoi") < 0.10 {{
+\t\t\t\t\tsoulAura.Activate(sim)
+\t\t\t\t\tsoulAura.AddStack(sim)
+\t\t\t\t\tif soulAura.GetStacks() >= 4 {{
+\t\t\t\t\t\tsoulAura.Deactivate(sim)
+\t\t\t\t\t\tprocSpell.Cast(sim, result.Target)
+\t\t\t\t\t}}
+\t\t\t\t}}
+\t\t\t}},
+\t\t}})
+\t}})
+
+\tcore.NewItemEffect(231004, func(agent core.Agent) {{
+\t\tcharacter := agent.GetCharacter()
+\t\tinstantLvB := character.RegisterAura(core.Aura{{
+\t\t\tLabel:    "Doomhammer Instant Lava Burst",
+\t\t\tActionID: core.ActionID{{ItemID: 231004}},
+\t\t\tDuration: time.Second * 15,
+\t\t\tOnGain: func(aura *core.Aura, sim *core.Simulation) {{
+\t\t\t\tfor _, sp := range character.Spellbook {{
+\t\t\t\t\tif sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505 {{ sp.CastTimeMultiplier -= 1 }}
+\t\t\t\t}}
+\t\t\t}},
+\t\t\tOnExpire: func(aura *core.Aura, sim *core.Simulation) {{
+\t\t\t\tfor _, sp := range character.Spellbook {{
+\t\t\t\t\tif sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505 {{ sp.CastTimeMultiplier += 1 }}
+\t\t\t\t}}
+\t\t\t}},
+\t\t\tOnCastComplete: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell) {{
+\t\t\t\tif spell.ActionID.SpellID == 60043 || spell.ActionID.SpellID == 51505 {{ aura.Deactivate(sim) }}
+\t\t\t}},
+\t\t}})
+\t\tcharacter.RegisterAura(core.Aura{{
+\t\t\tLabel:    "Doomhammer Trigger",
+\t\t\tDuration: core.NeverExpires,
+\t\t\tOnReset: func(aura *core.Aura, sim *core.Simulation) {{ aura.Activate(sim) }},
+\t\t\tOnPeriodicDamageDealt: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell, result *core.SpellResult) {{
+\t\t\t\tif spell.ActionID.SpellID == 49233 || spell.ActionID.SpellID == 49232 {{
+\t\t\t\t\tif sim.RandomFloat("Doomhammer Lava Surge") < 0.20 {{
+\t\t\t\t\t\tfor _, sp := range character.Spellbook {{
+\t\t\t\t\t\t\tif (sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505) && sp.CD.Timer != nil {{ sp.CD.Reset() }}
+\t\t\t\t\t\t}}
+\t\t\t\t\t\tinstantLvB.Activate(sim)
+\t\t\t\t\t}}
+\t\t\t\t}}
+\t\t\t}},
+\t\t}})
+\t}})
+
+\tcore.NewItemEffect(228858, func(agent core.Agent) {{
+\t\tcharacter := agent.GetCharacter()
+\t\tif !character.HasEnergyBar() {{ return }}
+\t\tenergyMetrics := character.NewEnergyMetrics(core.ActionID{{ItemID: 228858}})
+\t\tlastCP := int32(0)
+\t\tcharacter.RegisterAura(core.Aura{{
+\t\t\tLabel:    "Embersoul Trigger",
+\t\t\tDuration: core.NeverExpires,
+\t\t\tOnReset: func(aura *core.Aura, sim *core.Simulation) {{ aura.Activate(sim) }},
+\t\t\tOnCastComplete: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell) {{
+\t\t\t\tswitch spell.ActionID.SpellID {{
+\t\t\t\tcase 49800, 48577, 52610, 49802:
+\t\t\t\t\tif lastCP > 0 {{
+\t\t\t\t\t\tcharacter.AddEnergy(sim, float64(lastCP)*4.0, energyMetrics)
+\t\t\t\t\t\tlastCP = 0
+\t\t\t\t\t}}
+\t\t\t\t}}
+\t\t\t}},
+\t\t}})
+\t\tfor _, sp := range character.Spellbook {{
+\t\t\tswitch sp.ActionID.SpellID {{
+\t\t\tcase 49800, 48577, 52610, 49802:
+\t\t\t\torigExtra := sp.ExtraCastCondition
+\t\t\t\tsp.ExtraCastCondition = func(sim *core.Simulation, target *core.Unit) bool {{
+\t\t\t\t\tif origExtra != nil && !origExtra(sim, target) {{ return false }}
+\t\t\t\t\tlastCP = character.ComboPoints()
+\t\t\t\t\treturn true
+\t\t\t\t}}
+\t\t\t}}
+\t\t}}
+\t}})
+}}
+'''
+    open("sim/common/wotlk/zz_frostmourne_effects.go", "w").write(proc_go)
