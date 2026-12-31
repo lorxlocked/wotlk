@@ -29,12 +29,14 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '19'
 
-      - name: Install Protobuf Compiler
+      - name: Install Protobuf Compiler & Go Plugin
         run: |
           sudo apt-get update
           sudo apt-get install -y protobuf-compiler
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+          echo "$HOME/go/bin" >> $GITHUB_PATH
 
       - name: Apply Whitemane Frostmourne Class & Item Patch
         run: |
@@ -46,11 +48,12 @@ jobs:
           if os.path.exists(swp_path):
               with open(swp_path, "r") as f:
                   c = f.read()
-              c = re.sub(
-                  r'(TickLength:\s*time\.Second\s*\*\s*3,)',
-                  r'\1\n\t\t\tAffectedByCastSpeed: priest.HasMajorGlyph(proto.PriestMajorGlyph_GlyphOfShadowWordPain),',
-                  c
-              )
+              if "AffectedByCastSpeed" not in c:
+                  c = re.sub(
+                      r'(TickLength:\s*time\.Second\s*\*\s*3,)',
+                      r'\1\n\t\t\tAffectedByCastSpeed: priest.HasMajorGlyph(proto.PriestMajorGlyph_GlyphOfShadowWordPain),',
+                      c
+                  )
               c = re.sub(r'if priest\.HasMajorGlyph\(proto\.PriestMajorGlyph_GlyphOfShadowWordPain\) \{[^}]*\}', '', c, flags=re.S)
               with open(swp_path, "w") as f:
                   f.write(c)
@@ -61,35 +64,21 @@ jobs:
                   with open(sp_file, "r") as f:
                       c = f.read()
                   c = re.sub(r'(BonusCoefficient:\s*)([0-9.]+)', lambda m: f"{m.group(1)}{float(m.group(2))*1.12:.4f}", c)
-                  c = re.sub(r'(BaseDamage:\s*core\.BaseDamageConfigMagic\()([^,]+),\s*([^,]+),',
-                             lambda m: f"{m.group(1)}({m.group(2)})*1.12, ({m.group(3)})*1.12,", c)
                   with open(sp_file, "w") as f:
                       f.write(c)
 
-          # 3. Affliction Warlock: Dynamic sub-25% Drain Soul tick check
-          ds_path = "sim/warlock/drain_soul.go"
-          if os.path.exists(ds_path):
-              with open(ds_path, "r") as f:
-                  c = f.read()
-              c = c.replace("if sim.IsExecutePhase25() {", "if sim.IsExecutePhase25() {")
-              with open(ds_path, "w") as f:
-                  f.write(c)
-
-          # 4. Retribution Paladin: 20% Fanaticism Divine Storm reset & Seal stacking
+          # 3. Retribution Paladin: 20% Fanaticism Divine Storm reset
           ret_ds = "sim/paladin/divine_storm.go"
           if os.path.exists(ret_ds):
               with open(ret_ds, "r") as f:
                   c = f.read()
-              hook = """
-          if paladin.Talents.Fanaticism > 0 && sim.RandomFloat("Fanaticism DS Reset") < 0.20 {
-              paladin.DivineStorm.CD.Reset()
-          }
-          """
-              c = c.replace("paladin.DivineStorm.CD.Use(sim)", "paladin.DivineStorm.CD.Use(sim)\n" + hook)
+              hook = '\n\t\tif paladin.Talents.Fanaticism > 0 && sim.RandomFloat("Fanaticism DS Reset") < 0.20 {\n\t\t\tpaladin.DivineStorm.CD.Reset()\n\t\t}\n'
+              if "Fanaticism DS Reset" not in c:
+                  c = c.replace("paladin.DivineStorm.CD.Use(sim)", "paladin.DivineStorm.CD.Use(sim)" + hook)
               with open(ret_ds, "w") as f:
                   f.write(c)
 
-          # 5. Remove Legacy Atiesh entries & Inject Frostmourne Legendaries + Upgraded Items
+          # 4. Clean Atiesh & Inject Frostmourne Legendaries + Upgraded Items safely via template cloning
           db_path = "assets/database/db.json"
           if os.path.exists(db_path):
               with open(db_path, "r") as f:
@@ -97,31 +86,36 @@ jobs:
               if "items" in db:
                   db["items"] = [it for it in db["items"] if "Atiesh" not in it.get("name", "")]
                   base_by_name = {it.get("name"): it for it in db["items"]}
+                  custom_items = []
 
-                  # Custom Legendaries (Doomhammer, Armata Strigoi, Stormcoil)
-                  custom_items = [
-                      {
-                          "id": 231004, "name": "Doomhammer", "icon": "inv_mace_1h_doomhammer",
-                          "type": 2, "weaponType": 4, "handType": 1, "weaponSpeed": 2.6,
-                          "minDmg": 357, "maxDmg": 666, "quality": 5, "ilvl": 245,
-                          "classAllowlist": [7], "gemSockets": [3], "socketBonus": [0,0,4,0],
-                          "stats": [0,0,58,58,0,0,0,0,0,39,58,0,0,0,0,621,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
-                      },
-                      {
-                          "id": 230031, "name": "Armata Strigoi", "icon": "inv_axe_2h_artifactmaw_d_05",
-                          "type": 2, "weaponType": 1, "handType": 2, "weaponSpeed": 3.6,
-                          "minDmg": 673, "maxDmg": 1010, "quality": 5, "ilvl": 232,
-                          "gemSockets": [3], "socketBonus": [0,0,4,0],
-                          "stats": [131,0,141,0,0,0,0,0,0,81,0,0,0,0,0,0,0,0,0,0,0,0,0,90,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
-                      },
-                      {
-                          "id": 250005, "name": "Stormcoil", "icon": "inv_firearm_2h_artifactlegion_d_01",
-                          "type": 2, "weaponType": 8, "handType": 3, "weaponSpeed": 3.0,
-                          "minDmg": 442, "maxDmg": 822, "quality": 5, "ilvl": 232,
-                          "gemSockets": [3], "socketBonus": [0,0,4,0],
-                          "stats": [0,78,84,0,0,0,0,0,0,52,44,0,0,0,0,0,156,0,0,0,0,0,0,48,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
-                      }
-                  ]
+                  def make_clone(template_name, new_id, new_name, ilvl, stats_map, icon=None, min_dmg=None, max_dmg=None, speed=None):
+                      if template_name not in base_by_name:
+                          return
+                      clone = dict(base_by_name[template_name])
+                      clone["id"] = new_id
+                      clone["name"] = new_name
+                      clone["ilvl"] = ilvl
+                      if icon: clone["icon"] = icon
+                      if min_dmg is not None: clone["minDmg"] = min_dmg
+                      if max_dmg is not None: clone["maxDmg"] = max_dmg
+                      if speed is not None: clone["weaponSpeed"] = speed
+                      st = list(clone.get("stats", [0]*40))
+                      for idx, val in stats_map.items():
+                          if idx < len(st):
+                              st[idx] = val
+                      clone["stats"] = st
+                      custom_items.append(clone)
+
+                  # Custom Legendaries cloned from matching schema templates
+                  make_clone("Val'anyr, Hammer of Ancient Kings", 231004, "Doomhammer", 245,
+                             {0:0, 1:0, 2:58, 3:58, 4:0, 8:0, 9:39, 10:58, 15:621},
+                             icon="inv_mace_1h_doomhammer", min_dmg=357, max_dmg=666, speed=2.6)
+                  make_clone("Betrayer of Humanity", 230031, "Armata Strigoi", 232,
+                             {0:131, 1:0, 2:141, 3:0, 9:81, 10:0, 23:90},
+                             icon="inv_axe_2h_artifactmaw_d_05", min_dmg=673, max_dmg=1010, speed=3.6)
+                  make_clone("Envoy of Mortality", 250005, "Stormcoil", 232,
+                             {0:0, 1:78, 2:84, 9:52, 10:44, 16:156, 23:48},
+                             icon="inv_firearm_2h_artifactlegion_d_01", min_dmg=442, max_dmg=822, speed=3.0)
 
                   # Captured Tier 7 Heroic (140xxxx) & Ascended I-III (150xxxx) Upgrades
                   upgraded_specs = [
@@ -156,15 +150,7 @@ jobs:
                   ]
 
                   for uid, name, ilvl, sp, haste, crit, hit, intel, stam in upgraded_specs:
-                      if name in base_by_name:
-                          clone = dict(base_by_name[name])
-                          clone["id"] = uid
-                          clone["ilvl"] = ilvl
-                          st = list(clone.get("stats", [0]*40))
-                          if len(st) > 15:
-                              st[2] = stam; st[3] = intel; st[8] = hit; st[9] = crit; st[10] = haste; st[15] = sp
-                          clone["stats"] = st
-                          custom_items.append(clone)
+                      make_clone(name, uid, name, ilvl, {2: stam, 3: intel, 8: hit, 9: crit, 10: haste, 15: sp})
 
                   existing_ids = {it["id"] for it in db["items"]}
                   for ci in custom_items:
@@ -178,8 +164,8 @@ jobs:
       - name: Install Node Dependencies
         run: npm install
 
-      - name: Build WoWSims WebAssembly
-        run: make wasm
+      - name: Build WoWSims Client
+        run: make dist/wotlk
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
