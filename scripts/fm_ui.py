@@ -50,9 +50,13 @@ tooltip_script = f"""
   .fm-ilvl-select {{
     background: #182032; color: #ffd100; border: 1px solid #4c5b7a;
     border-radius: 3px; font-size: 11px; font-weight: bold;
-    padding: 1px 5px; margin-left: 8px; cursor: pointer; vertical-align: middle;
+    padding: 1px 4px; margin-left: 6px; cursor: pointer; vertical-align: middle;
+    max-width: 92px;
   }}
   .fm-ilvl-select:hover {{ border-color: #ffd100; }}
+  /* Hide any stray dropdown not inside an item row or gear slot */
+  body > .fm-ilvl-select,
+  .tab-content > .fm-ilvl-select {{ display: none !important; }}
 </style>
 <script>
 (function() {{
@@ -196,73 +200,79 @@ tooltip_script = f"""
   }}
 
   function updateUI() {{
+    // Auto-enable Rare quality filter in Gear Picker modal so 200 Blue dungeon items appear
     document.querySelectorAll('.modal.show input[type="checkbox"]').forEach(cb => {{
       if (cb.dataset.fmAutoChecked) return;
       const lbl = (cb.parentElement && cb.parentElement.textContent || '').trim().toLowerCase();
       if (lbl === 'rare' && !cb.checked) {{ cb.dataset.fmAutoChecked = '1'; cb.click(); }}
     }});
 
-    document.querySelectorAll('.selector-modal-list, ul').forEach(list => {{
-      const rows = Array.from(list.children).filter(el => el.tagName === 'LI');
-      if (!rows.length) return;
-      const groups = new Map();
-      rows.forEach(row => {{
-        const link = row.querySelector('a[href*="item="], [data-wowhead*="item="]');
-        if (!link) return;
-        const id = getItemId(link);
-        const gKey = id ? ID_TO_GROUP[id] : null;
-        if (!gKey) return;
-        if (!groups.has(gKey)) groups.set(gKey, {{ rows: [], activeRow: null, activeId: null }});
-        const g = groups.get(gKey);
-        g.rows.push({{ row, link, id }});
-        if (row.classList.contains('active')) {{ g.activeRow = row; g.activeId = id; }}
-      }});
-
-      groups.forEach(g => {{
-        if (g.rows.length < 2) return;
-        const keep = g.rows.find(x => x.row === g.activeRow) || g.rows[0];
-        const selId = g.activeId || keep.id;
-        const variants = UPGRADE_VARIANTS[selId] || UPGRADE_VARIANTS[keep.id];
-        g.rows.forEach(e => {{ e.row.style.display = (e.row === keep.row) ? '' : 'none'; }});
-        const selItem = DB_MAP && DB_MAP[selId];
-        if (selItem && QUALITY_COLORS[selItem.quality]) keep.link.style.color = QUALITY_COLORS[selItem.quality];
-        const host = keep.link.parentElement;
-        if (!host || host.querySelector('.fm-ilvl-select') || !variants) return;
-
-        const sel = makeDropdown(variants, selId);
-        sel.addEventListener('change', ev => {{
-          ev.stopPropagation();
-          const cid = sel.value;
-          keep.link.setAttribute('href', 'https://wotlkdb.com' + '?item=' + cid);
-          keep.link.setAttribute('data-wowhead', 'item=' + cid);
-          const ci = DB_MAP && DB_MAP[cid];
-          if (ci && QUALITY_COLORS[ci.quality]) keep.link.style.color = QUALITY_COLORS[ci.quality];
-          const target = g.rows.find(x => x.id === cid);
-          if (target) target.link.click();
-        }});
-        host.appendChild(sel);
-      }});
+    // Remove any orphaned dropdowns not inside an actual item row or equipped gear slot
+    document.querySelectorAll('.fm-ilvl-select').forEach(sel => {{
+      if (!sel.closest('.selector-modal-list li, .item-picker-dialog li, .gear-picker-item, .item-slot')) {{
+        sel.remove();
+      }}
     }});
 
-    document.querySelectorAll('a[href*="item="], [data-wowhead*="item="]').forEach(a => {{
-      if (a.closest('.selector-modal-list, ul')) return;
-      const id = getItemId(a);
-      if (!id) return;
-      const variants = UPGRADE_VARIANTS[id];
+    // 1. Inside Gear Picker modal list: attach ilvl dropdown cleanly to each item row (without collapsing virtual scroll height)
+    document.querySelectorAll('.selector-modal-list li, .item-picker-dialog li').forEach(row => {{
+      const link = row.querySelector('a[href*="item="], [data-wowhead*="item="]');
+      if (!link) return;
+      const id = getItemId(link);
+      const variants = id ? UPGRADE_VARIANTS[id] : null;
       if (!variants || variants.length < 2) return;
-      const host = a.parentElement;
+
+      const itemInfo = DB_MAP && DB_MAP[id];
+      if (itemInfo && QUALITY_COLORS[itemInfo.quality]) {{
+        link.style.color = QUALITY_COLORS[itemInfo.quality];
+      }}
+
+      const host = link.parentElement;
       if (!host || host.querySelector('.fm-ilvl-select')) return;
 
       const sel = makeDropdown(variants, id);
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
         const cid = sel.value;
-        a.setAttribute('href', 'https://wotlkdb.com' + '?item=' + cid);
-        a.setAttribute('data-wowhead', 'item=' + cid);
+        const targetLink = document.querySelector(
+          '.modal.show a[href*="item=' + cid + '"], .modal.show [data-wowhead*="item=' + cid + '"]'
+        );
+        if (targetLink) {{
+          targetLink.click();
+        }} else {{
+          link.setAttribute('href', 'https://wotlkdb.com' + cid);
+          link.setAttribute('data-wowhead', 'item=' + cid);
+          link.click();
+        }}
+      }});
+      host.appendChild(sel);
+    }});
+
+    // 2. On equipped gear slots ONLY (.gear-picker-item / .item-slot): attach ilvl dropdown beside the item name
+    document.querySelectorAll('.gear-picker-item a[href*="item="], .item-slot a[href*="item="]').forEach(a => {{
+      const id = getItemId(a);
+      if (!id) return;
+      const variants = UPGRADE_VARIANTS[id];
+      if (!variants || variants.length < 2) return;
+      const host = a.parentElement;
+      if (!host) return;
+
+      let sel = host.querySelector('.fm-ilvl-select');
+      if (sel) {{
+        if (sel.value !== String(id)) sel.value = String(id);
+        return;
+      }}
+
+      sel = makeDropdown(variants, id);
+      sel.addEventListener('change', ev => {{
+        ev.stopPropagation();
+        const cid = sel.value;
         a.click();
         setTimeout(() => {{
-          const row = document.querySelector('.modal.show [data-wowhead*="item=' + cid + '"], .modal.show a[href*="item=' + cid + '"]');
-          if (row) row.click();
+          const rowLink = document.querySelector(
+            '.modal.show [data-wowhead*="item=' + cid + '"], .modal.show a[href*="item=' + cid + '"]'
+          );
+          if (rowLink) rowLink.click();
         }}, 120);
       }});
       host.appendChild(sel);
