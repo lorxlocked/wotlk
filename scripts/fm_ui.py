@@ -49,16 +49,17 @@ tooltip_script = f"""
   .wowhead-tooltip {{ display: none !important; }}
   .fm-ilvl-select {{
     background: #182032; color: #ffd100; border: 1px solid #4c5b7a;
-    border-radius: 3px; font-size: 11px; font-weight: bold;
-    padding: 1px 4px; cursor: pointer;
-    max-width: 96px; height: auto !important; width: auto !important;
+    border-radius: 3px; font-weight: bold; cursor: pointer;
+    height: auto !important; width: auto !important;
   }}
   .fm-ilvl-select:hover {{ border-color: #ffd100; }}
   .fm-ilvl-select.fm-modal-sel {{
-    display: inline-block; margin-left: 6px; vertical-align: middle;
+    display: inline-block; font-size: 11px; padding: 1px 4px;
+    margin-left: 6px; vertical-align: middle; max-width: 96px;
   }}
   .fm-ilvl-select.fm-slot-sel {{
-    display: block; margin-top: 2px; margin-bottom: 2px;
+    display: inline-block; font-size: 10px; line-height: 1.2;
+    padding: 0px 4px; margin-top: 2px; margin-bottom: 1px; max-width: 90px;
   }}
 </style>
 <script>
@@ -230,28 +231,36 @@ tooltip_script = f"""
     }}
   }}
 
+  function findSlotContainer(linkEl) {{
+    let cur = linkEl.parentElement;
+    for (let i = 0; i < 3 && cur && cur !== document.body; i++) {{
+      const links = cur.querySelectorAll('a[href*="item="]');
+      const ids = new Set(Array.from(links).map(getItemId).filter(Boolean));
+      if (ids.size === 1 && (cur.textContent || '').trim().length > 0) {{
+        return cur;
+      }}
+      cur = cur.parentElement;
+    }}
+    return null;
+  }}
+
+  function findNameEl(slotEl, expectedName) {{
+    const named = slotEl.querySelector('.item-picker-name, [class*="name"]');
+    if (named && (named.textContent || '').trim().length > 0) return named;
+    const candidates = Array.from(slotEl.querySelectorAll('a, span, div')).filter(el => {{
+      if (el.querySelector('select, input, img')) return false;
+      const t = (el.textContent || '').trim();
+      return t.length > 0 && (!expectedName || t === expectedName);
+    }});
+    return candidates[0] || null;
+  }}
+
   function updateUI() {{
     // Auto-enable Rare quality filter in Gear Picker modal so 200 Blue dungeon items appear
     document.querySelectorAll('.modal.show input[type="checkbox"]').forEach(cb => {{
       if (cb.dataset.fmAutoChecked) return;
       const lbl = (cb.parentElement && cb.parentElement.textContent || '').trim().toLowerCase();
       if (lbl === 'rare' && !cb.checked) {{ cb.dataset.fmAutoChecked = '1'; cb.click(); }}
-    }});
-
-    // Clean up any stale dropdowns whose item no longer matches
-    document.querySelectorAll('.fm-ilvl-select').forEach(sel => {{
-      const host = sel.parentElement;
-      const textLink = host && Array.from(host.querySelectorAll('a[href*="item="]')).find(
-        el => (el.textContent || '').trim().length > 0
-      );
-      if (!textLink) {{
-        sel.remove();
-        return;
-      }}
-      const curId = getItemId(textLink);
-      if (!curId || !UPGRADE_VARIANTS[curId]) {{
-        sel.remove();
-      }}
     }});
 
     // 1. Inside Gear Picker modal list: attach ilvl dropdown beside item name text
@@ -281,32 +290,43 @@ tooltip_script = f"""
       host.appendChild(sel);
     }});
 
-    // 2. Below equipped item names on the main Gear page (never on icon-only links)
+    // 2. Below equipped item names on the main Gear page (never on center paperdoll icons)
+    const processedSlots = new Set();
     document.querySelectorAll('a[href*="item="]').forEach(a => {{
-      if (a.closest('.modal, .selector-modal-list, .item-picker-dialog, [class*="icon"]')) return;
-      const itemName = (a.textContent || '').trim();
-      if (!itemName) return;
+      if (a.closest('.modal, .selector-modal-list, .item-picker-dialog')) return;
+      const slotEl = findSlotContainer(a);
+      if (!slotEl || processedSlots.has(slotEl)) return;
+      processedSlots.add(slotEl);
 
       const id = getItemId(a);
-      if (!id) return;
-      const variants = UPGRADE_VARIANTS[id];
-      if (!variants || variants.length < 2) return;
+      const variants = id ? UPGRADE_VARIANTS[id] : null;
+      const existing = slotEl.querySelector('.fm-slot-sel');
 
-      const itemInfo = DB_MAP && DB_MAP[id];
-      if (itemInfo && QUALITY_COLORS[itemInfo.quality]) {{
-        a.style.color = QUALITY_COLORS[itemInfo.quality];
-      }}
-
-      const host = a.parentElement;
-      if (!host) return;
-
-      let sel = host.querySelector('.fm-ilvl-select');
-      if (sel) {{
-        if (sel.value !== String(id)) sel.value = String(id);
+      if (!variants || variants.length < 2) {{
+        if (existing) existing.remove();
         return;
       }}
 
-      sel = makeDropdown(variants, id, 'fm-slot-sel');
+      const itemInfo = DB_MAP && DB_MAP[id];
+      const expectedName = itemInfo ? itemInfo.name : '';
+      const nameEl = findNameEl(slotEl, expectedName);
+      if (!nameEl) return;
+
+      if (itemInfo && QUALITY_COLORS[itemInfo.quality]) {{
+        nameEl.style.color = QUALITY_COLORS[itemInfo.quality];
+      }}
+
+      if (existing) {{
+        if (existing.dataset.itemId !== String(id)) {{
+          existing.remove();
+        }} else {{
+          return;
+        }}
+      }}
+
+      const itemName = (nameEl.textContent || '').trim() || expectedName;
+      const sel = makeDropdown(variants, id, 'fm-slot-sel');
+      sel.dataset.itemId = String(id);
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
         const cid = sel.value;
@@ -322,7 +342,13 @@ tooltip_script = f"""
           }}
         }}, 50);
       }});
-      a.insertAdjacentElement('afterend', sel);
+
+      // Wrap name + dropdown in a clean vertical inline stack so it sits neatly right under the item name
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'display:flex;flex-direction:column;align-items:inherit;';
+      nameEl.parentNode.insertBefore(wrap, nameEl);
+      wrap.appendChild(nameEl);
+      wrap.appendChild(sel);
     }});
   }}
 
