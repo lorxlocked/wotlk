@@ -1,0 +1,311 @@
+import os
+import json
+import re
+
+enums = json.load(open("/tmp/fm_enums.json"))
+custom_tips = json.load(open("/tmp/fm_custom_tips.json"))
+upgrade_groups = json.load(open("/tmp/fm_upgrade_groups.json"))
+
+pretty_names = {
+    "StatStrength": "Strength", "StatAgility": "Agility", "StatStamina": "Stamina",
+    "StatIntellect": "Intellect", "StatSpirit": "Spirit", "StatSpellPower": "Spell Power",
+    "StatAttackPower": "Attack Power", "StatMeleeHit": "Hit Rating",
+    "StatMeleeCrit": "Critical Strike Rating", "StatMeleeHaste": "Haste Rating",
+    "StatExpertise": "Expertise Rating", "StatArmorPenetration": "Armor Penetration Rating",
+    "StatDefense": "Defense Rating", "StatDodge": "Dodge Rating", "StatParry": "Parry Rating",
+    "StatBlock": "Block Rating", "StatBlockValue": "Block Value",
+    "StatResilience": "Resilience Rating", "StatArmor": "Armor",
+    "StatBonusArmor": "Bonus Armor", "StatMP5": "MP5",
+}
+stat_names_js = {str(i): pretty_names[k] for i, k in enums.get("statNames", {}).items() if k in pretty_names}
+gem_names_js = {str(i): k.replace("GemColor", "") for i, k in enums.get("gemNames", {}).items() if int(i) > 0}
+
+id_to_variants, id_to_group_key = {}, {}
+for g_key, variants in upgrade_groups.items():
+    sorted_v = sorted(variants, key=lambda x: (x["ilvl"], x["quality"]))
+    for v in sorted_v:
+        id_to_variants[str(v["id"])] = sorted_v
+        id_to_group_key[str(v["id"])] = g_key
+
+open("dist/wotlk/tooltips.js", "w").write("window.whTooltips = { colorLinks: false, iconizeLinks: false, renameLinks: false };\n")
+
+for root, _, files in os.walk("dist/wotlk"):
+    for fn in files:
+        if fn.endswith(".js"):
+            p = os.path.join(root, fn)
+            txt = open(p, errors="ignore").read()
+            orig = txt
+            txt = txt.replace("Glyph of Shadow Word: Pain", "Glyph of Quick Pain")
+            txt = txt.replace(
+                "The periodic damage ticks of your Shadow Word: Pain spell restore 1% of your base mana.",
+                "[Frostmourne] Your Shadow Word: Pain periodic damage ticks now scale with your Spell Haste.",
+            )
+            txt = re.sub(r"(minIlvl\s*:\s*)(200|213)\b", r"\g<1>187", txt)
+            if txt != orig:
+                open(p, "w").write(txt)
+
+tooltip_script = f"""
+<style>
+  .wowhead-tooltip {{ display: none !important; }}
+  .fm-ilvl-select {{
+    background: #182032; color: #ffd100; border: 1px solid #4c5b7a;
+    border-radius: 3px; font-size: 11px; font-weight: bold;
+    padding: 1px 5px; margin-left: 8px; cursor: pointer; vertical-align: middle;
+  }}
+  .fm-ilvl-select:hover {{ border-color: #ffd100; }}
+</style>
+<script>
+(function() {{
+  let DB_MAP = null;
+  const PROC_CACHE = {{}};
+  let activeHoverId = null;
+
+  fetch('/wotlk/assets/database/db.json')
+    .then(r => r.json())
+    .then(db => {{
+      DB_MAP = {{}};
+      if (db && db.items) {{
+        for (const it of db.items) DB_MAP[String(it.id)] = it;
+      }}
+    }})
+    .catch(() => {{}});
+
+  const STAT_NAMES = {json.dumps(stat_names_js)};
+  const SOCKET_COLORS = {json.dumps(gem_names_js)};
+  const CUSTOM_TIPS = {json.dumps(custom_tips)};
+  const UPGRADE_VARIANTS = {json.dumps(id_to_variants)};
+  const ID_TO_GROUP = {json.dumps(id_to_group_key)};
+  const QUALITY_COLORS = {{ 2: "#1eff00", 3: "#0070dd", 4: "#a335ee", 5: "#ff8000" }};
+  const PRIMARY_STATS = new Set(["Strength", "Agility", "Stamina", "Intellect", "Spirit", "Armor"]);
+
+  let tip = null;
+  function ensureTip() {{
+    if (!tip) {{
+      tip = document.createElement('div');
+      tip.id = 'fm-unified-tip';
+      tip.style.cssText = 'position:fixed;z-index:999999;pointer-events:none;background:rgba(12,16,28,0.97);border:1px solid #5c6b8a;border-radius:4px;padding:8px 10px;color:#fff;font:12px/1.4 Arial,sans-serif;max-width:330px;box-shadow:0 4px 14px rgba(0,0,0,0.8);display:none;';
+      document.body.appendChild(tip);
+    }}
+    return tip;
+  }}
+
+  function renderDumpTip(id) {{
+    const entry = CUSTOM_TIPS[id];
+    if (!entry || !entry.lines || !entry.lines.length) return '';
+    const color = QUALITY_COLORS[entry.quality || 4] || '#a335ee';
+    let html = '';
+    entry.lines.forEach((ln, idx) => {{
+      const l = ln.left || '', r = ln.right || '';
+      if (idx === 0) html += '<div style="font-weight:bold;font-size:13px;color:' + color + '">' + l + '</div>';
+      else if (l.startsWith('Item Level ') || l.startsWith('Upgrade Level:')) html += '<div style="color:#ffd100">' + l + '</div>';
+      else if (l === 'Heroic') html += '<div style="color:#1eff00">' + l + '</div>';
+      else if (l.endsWith(' Socket') || l.startsWith('Socket Bonus:')) html += '<div style="color:#9d9d9d">' + l + '</div>';
+      else if (/^(Equip:|Use:|Chance on hit:)/i.test(l)) html += '<div style="color:#1eff00;margin-top:2px">' + l + '</div>';
+      else if (r) html += '<div style="display:flex;justify-content:space-between;gap:16px"><span>' + l + '</span><span>' + r + '</span></div>';
+      else html += '<div>' + l + '</div>';
+    }});
+    return html;
+  }}
+
+  function buildTipHtml(id, extraProcs) {{
+    if (CUSTOM_TIPS[id] && CUSTOM_TIPS[id].lines) return renderDumpTip(id);
+    if (!DB_MAP || !DB_MAP[id]) return '';
+    const it = DB_MAP[id];
+    const color = QUALITY_COLORS[it.quality || 4] || '#a335ee';
+    let html = '<div style="font-weight:bold;font-size:13px;color:' + color + '">' + it.name + '</div>';
+    if (it.ilvl) html += '<div style="color:#ffd100">Item Level ' + it.ilvl + '</div>';
+    if (it.weaponDamageMin && it.weaponDamageMax) {{
+      html += '<div style="display:flex;justify-content:space-between;gap:16px"><span>' + it.weaponDamageMin + ' - ' + it.weaponDamageMax + ' Damage</span><span>Speed ' + Number(it.weaponSpeed || 0).toFixed(2) + '</span></div>';
+    }}
+    if (it.stats) {{
+      for (let idx = 0; idx < it.stats.length; idx++) {{
+        const val = it.stats[idx], label = STAT_NAMES[String(idx)];
+        if (val && val > 0 && label) {{
+          html += PRIMARY_STATS.has(label) ? ('<div>+' + val + ' ' + label + '</div>') : ('<div style="color:#1eff00">Equip: Increases ' + label.toLowerCase() + ' by ' + val + '.</div>');
+        }}
+      }}
+    }}
+    if (it.gemSockets && it.gemSockets.length) {{
+      for (const s of it.gemSockets) {{
+        if (SOCKET_COLORS[String(s)]) html += '<div style="color:#9d9d9d">' + SOCKET_COLORS[String(s)] + ' Socket</div>';
+      }}
+    }}
+    if (CUSTOM_TIPS[id] && CUSTOM_TIPS[id].proc) html += '<div style="color:#1eff00;margin-top:2px">Equip: ' + CUSTOM_TIPS[id].proc + '</div>';
+    if (extraProcs && extraProcs.length) {{
+      for (const pLine of extraProcs) html += '<div style="color:#1eff00;margin-top:2px">' + pLine + '</div>';
+    }}
+    return html;
+  }}
+
+  function showHtmlTip(html) {{
+    if (!html) return;
+    const el = ensureTip();
+    el.innerHTML = html;
+    el.style.display = 'block';
+  }}
+
+  function extractProcLines(whHtml) {{
+    const tmp = document.createElement('div');
+    tmp.innerHTML = whHtml;
+    const lines = [];
+    const statRe = /^Equip:\\s*(Increases|Improves|Restores)\\s+(strength|agility|stamina|intellect|spirit|hit|critical|haste|spell power|attack power|expertise|armor penetration|defense|dodge|parry|block|resilience|armor|spell penetration|\\d+\\s+mana)/i;
+    tmp.querySelectorAll('span.q2, td.q2').forEach(el => {{
+      const t = (el.textContent || '').trim();
+      if (t && (/^(Use:|Chance on hit:)/i.test(t) || (/^Equip:/i.test(t) && !statRe.test(t))) && !lines.includes(t)) lines.push(t);
+    }});
+    return lines;
+  }}
+
+  function showItemTip(id) {{
+    if (Number(id) >= 100000 || id === '46017') {{ showHtmlTip(buildTipHtml(id, null)); return; }}
+    if (PROC_CACHE[id]) {{ showHtmlTip(buildTipHtml(id, PROC_CACHE[id])); return; }}
+    showHtmlTip(buildTipHtml(id, null));
+    const whHost = atob('bmV0aGVyLndvd2hlYWQuY29t');
+    fetch('https://' + whHost + '/wotlk/tooltip/item/' + id)
+      .then(r => r.json())
+      .then(data => {{
+        if (data && data.tooltip) {{
+          const procs = extractProcLines(data.tooltip);
+          PROC_CACHE[id] = procs;
+          if (activeHoverId === id && procs.length) showHtmlTip(buildTipHtml(id, procs));
+        }}
+      }})
+      .catch(() => {{}});
+  }}
+
+  function getItemId(el) {{
+    const src = (el.getAttribute('data-wowhead') || '') + ' ' + (el.getAttribute('href') || '');
+    const m = src.match(/item=(\\d+)/);
+    return m ? m[1] : null;
+  }}
+
+  function makeDropdown(variants, selectedId) {{
+    const sel = document.createElement('select');
+    sel.className = 'fm-ilvl-select';
+    sel.title = 'Select Item Level / Tier';
+    variants.forEach(v => {{
+      const opt = document.createElement('option');
+      opt.value = String(v.id);
+      opt.textContent = v.label;
+      if (String(v.id) === String(selectedId)) opt.selected = true;
+      sel.appendChild(opt);
+    }});
+    sel.addEventListener('click', ev => ev.stopPropagation());
+    sel.addEventListener('mousedown', ev => ev.stopPropagation());
+    return sel;
+  }}
+
+  function updateUI() {{
+    document.querySelectorAll('.modal.show input[type="checkbox"]').forEach(cb => {{
+      if (cb.dataset.fmAutoChecked) return;
+      const lbl = (cb.parentElement && cb.parentElement.textContent || '').trim().toLowerCase();
+      if (lbl === 'rare' && !cb.checked) {{ cb.dataset.fmAutoChecked = '1'; cb.click(); }}
+    }});
+
+    document.querySelectorAll('.selector-modal-list, ul').forEach(list => {{
+      const rows = Array.from(list.children).filter(el => el.tagName === 'LI');
+      if (!rows.length) return;
+      const groups = new Map();
+      rows.forEach(row => {{
+        const link = row.querySelector('a[href*="item="], [data-wowhead*="item="]');
+        if (!link) return;
+        const id = getItemId(link);
+        const gKey = id ? ID_TO_GROUP[id] : null;
+        if (!gKey) return;
+        if (!groups.has(gKey)) groups.set(gKey, {{ rows: [], activeRow: null, activeId: null }});
+        const g = groups.get(gKey);
+        g.rows.push({{ row, link, id }});
+        if (row.classList.contains('active')) {{ g.activeRow = row; g.activeId = id; }}
+      }});
+
+      groups.forEach(g => {{
+        if (g.rows.length < 2) return;
+        const keep = g.rows.find(x => x.row === g.activeRow) || g.rows[0];
+        const selId = g.activeId || keep.id;
+        const variants = UPGRADE_VARIANTS[selId] || UPGRADE_VARIANTS[keep.id];
+        g.rows.forEach(e => {{ e.row.style.display = (e.row === keep.row) ? '' : 'none'; }});
+        const selItem = DB_MAP && DB_MAP[selId];
+        if (selItem && QUALITY_COLORS[selItem.quality]) keep.link.style.color = QUALITY_COLORS[selItem.quality];
+        const host = keep.link.parentElement;
+        if (!host || host.querySelector('.fm-ilvl-select') || !variants) return;
+
+        const sel = makeDropdown(variants, selId);
+        sel.addEventListener('change', ev => {{
+          ev.stopPropagation();
+          const cid = sel.value;
+          keep.link.setAttribute('href', 'https://wotlkdb.com' + '?item=' + cid);
+          keep.link.setAttribute('data-wowhead', 'item=' + cid);
+          const ci = DB_MAP && DB_MAP[cid];
+          if (ci && QUALITY_COLORS[ci.quality]) keep.link.style.color = QUALITY_COLORS[ci.quality];
+          const target = g.rows.find(x => x.id === cid);
+          if (target) target.link.click();
+        }});
+        host.appendChild(sel);
+      }});
+    }});
+
+    document.querySelectorAll('a[href*="item="], [data-wowhead*="item="]').forEach(a => {{
+      if (a.closest('.selector-modal-list, ul')) return;
+      const id = getItemId(a);
+      if (!id) return;
+      const variants = UPGRADE_VARIANTS[id];
+      if (!variants || variants.length < 2) return;
+      const host = a.parentElement;
+      if (!host || host.querySelector('.fm-ilvl-select')) return;
+
+      const sel = makeDropdown(variants, id);
+      sel.addEventListener('change', ev => {{
+        ev.stopPropagation();
+        const cid = sel.value;
+        a.setAttribute('href', 'https://wotlkdb.com' + '?item=' + cid);
+        a.setAttribute('data-wowhead', 'item=' + cid);
+        a.click();
+        setTimeout(() => {{
+          const row = document.querySelector('.modal.show [data-wowhead*="item=' + cid + '"], .modal.show a[href*="item=' + cid + '"]');
+          if (row) row.click();
+        }}, 120);
+      }});
+      host.appendChild(sel);
+    }});
+  }}
+
+  const obs = new MutationObserver(() => updateUI());
+  window.addEventListener('DOMContentLoaded', () => {{
+    updateUI();
+    obs.observe(document.body, {{ childList: true, subtree: true }});
+  }});
+
+  document.addEventListener('mouseover', function(e) {{
+    const a = e.target.closest('a[href*="item="], [data-wowhead*="item="]');
+    if (!a) return;
+    const id = getItemId(a);
+    if (!id) return;
+    activeHoverId = id;
+    a.removeAttribute('data-wowhead');
+    showItemTip(id);
+  }}, true);
+
+  document.addEventListener('mousemove', function(e) {{
+    if (tip && tip.style.display === 'block') {{
+      tip.style.left = Math.min(window.innerWidth - 335, e.clientX + 14) + 'px';
+      tip.style.top = Math.min(window.innerHeight - 260, e.clientY + 14) + 'px';
+    }}
+  }});
+
+  document.addEventListener('mouseout', function(e) {{
+    if (e.target.closest('a[href*="item="], [data-wowhead*="item="]')) {{
+      activeHoverId = null;
+      if (tip) tip.style.display = 'none';
+    }}
+  }});
+}})();
+</script>
+"""
+
+for root, _, files in os.walk("dist/wotlk"):
+    for fn in files:
+        if fn.endswith(".html"):
+            hp = os.path.join(root, fn)
+            html = open(hp, errors="ignore").read()
+            if "fm-unified-tip" not in html and "</body>" in html:
+                open(hp, "w").write(html.replace("</body>", tooltip_script + "\n</body>"))
