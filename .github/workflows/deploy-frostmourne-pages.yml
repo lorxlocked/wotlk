@@ -106,7 +106,6 @@ jobs:
                       clone["stats"] = st
                       custom_items.append(clone)
 
-                  # Custom Legendaries cloned from matching schema templates
                   make_clone("Val'anyr, Hammer of Ancient Kings", 231004, "Doomhammer", 245,
                              {0:0, 1:0, 2:58, 3:58, 4:0, 8:0, 9:39, 10:58, 15:621},
                              icon="inv_mace_1h_doomhammer", min_dmg=357, max_dmg=666, speed=2.6)
@@ -117,7 +116,6 @@ jobs:
                              {0:0, 1:78, 2:84, 9:52, 10:44, 16:156, 23:48},
                              icon="inv_firearm_2h_artifactlegion_d_01", min_dmg=442, max_dmg=822, speed=3.0)
 
-                  # Captured Tier 7 Heroic (140xxxx) & Ascended I-III (150xxxx) Upgrades
                   upgraded_specs = [
                       (1401040, "The Turning Tide", 232, 548, 51, 39, 0, 53, 38),
                       (1401041, "The Turning Tide", 238, 582, 54, 41, 0, 56, 40),
@@ -164,17 +162,15 @@ jobs:
       - name: Install Node Dependencies
         run: npm install
 
-      - name: Build WoWSims Client & WebAssembly
+      - name: Generate Protobufs & Build WebAssembly
         run: |
-          make items || true
+          make proto
+          make items
           npx vite build --base=/wowsims335/
           make wasm
           mkdir -p pages_out
-          if [ -d "dist/wotlk" ]; then
-            cp -r dist/wotlk/* pages_out/
-          else
-            cp -r dist/* pages_out/
-          fi
+          cp -r dist/wotlk/* pages_out/
+          cp dist/wotlk/lib.wasm pages_out/lib.wasm || true
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
