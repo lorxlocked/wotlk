@@ -50,10 +50,16 @@ tooltip_script = f"""
   .fm-ilvl-select {{
     background: #182032; color: #ffd100; border: 1px solid #4c5b7a;
     border-radius: 3px; font-size: 11px; font-weight: bold;
-    padding: 1px 4px; margin-left: 6px; cursor: pointer; vertical-align: middle;
-    max-width: 92px; height: auto !important; width: auto !important;
+    padding: 1px 4px; cursor: pointer;
+    max-width: 96px; height: auto !important; width: auto !important;
   }}
   .fm-ilvl-select:hover {{ border-color: #ffd100; }}
+  .fm-ilvl-select.fm-modal-sel {{
+    display: inline-block; margin-left: 6px; vertical-align: middle;
+  }}
+  .fm-ilvl-select.fm-slot-sel {{
+    display: block; margin-top: 2px; margin-bottom: 2px;
+  }}
 </style>
 <script>
 (function() {{
@@ -180,9 +186,9 @@ tooltip_script = f"""
     return m ? m[1] : null;
   }}
 
-  function makeDropdown(variants, selectedId) {{
+  function makeDropdown(variants, selectedId, extraClass) {{
     const sel = document.createElement('select');
-    sel.className = 'fm-ilvl-select';
+    sel.className = 'fm-ilvl-select ' + extraClass;
     sel.title = 'Select Item Level / Tier';
     variants.forEach(v => {{
       const opt = document.createElement('option');
@@ -205,7 +211,6 @@ tooltip_script = f"""
       direct.click();
       return;
     }}
-    // If virtual scroll hasn't mounted the target ilvl row yet, temporarily filter by item name so it renders
     const searchInput = document.querySelector('.modal.show input[type="text"], .modal.show input[placeholder*="Search"]');
     if (searchInput && itemName) {{
       const prevVal = searchInput.value;
@@ -233,18 +238,23 @@ tooltip_script = f"""
       if (lbl === 'rare' && !cb.checked) {{ cb.dataset.fmAutoChecked = '1'; cb.click(); }}
     }});
 
-    // Remove any dropdown placed inside icon boxes or outside text links
+    // Clean up any stale dropdowns whose item no longer matches
     document.querySelectorAll('.fm-ilvl-select').forEach(sel => {{
       const host = sel.parentElement;
-      const textLink = host && host.querySelector('a[href*="item="]');
-      const hasText = textLink && (textLink.textContent || '').trim().length > 0;
-      const isIconBox = sel.closest('[class*="icon"]');
-      if (!hasText || isIconBox) {{
+      const textLink = host && Array.from(host.querySelectorAll('a[href*="item="]')).find(
+        el => (el.textContent || '').trim().length > 0
+      );
+      if (!textLink) {{
+        sel.remove();
+        return;
+      }}
+      const curId = getItemId(textLink);
+      if (!curId || !UPGRADE_VARIANTS[curId]) {{
         sel.remove();
       }}
     }});
 
-    // 1. Inside Gear Picker modal list: attach ilvl dropdown cleanly beside item name text
+    // 1. Inside Gear Picker modal list: attach ilvl dropdown beside item name text
     document.querySelectorAll('.selector-modal-list li, .item-picker-dialog li').forEach(row => {{
       const link = Array.from(row.querySelectorAll('a[href*="item="], [data-wowhead*="item="]')).find(
         el => (el.textContent || '').trim().length > 0 && !el.closest('[class*="icon"]')
@@ -263,23 +273,30 @@ tooltip_script = f"""
       if (!host || host.querySelector('.fm-ilvl-select')) return;
 
       const itemName = (link.textContent || '').trim();
-      const sel = makeDropdown(variants, id);
+      const sel = makeDropdown(variants, id, 'fm-modal-sel');
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
-        const cid = sel.value;
-        equipVariantInOpenModal(cid, itemName);
+        equipVariantInOpenModal(sel.value, itemName);
       }});
       host.appendChild(sel);
     }});
 
-    // 2. On equipped gear slots ONLY where item name text is displayed (never on center paperdoll icons)
-    document.querySelectorAll('.gear-picker-item a[href*="item="], .item-slot a[href*="item="]').forEach(a => {{
-      if ((a.textContent || '').trim().length === 0) return;
-      if (a.closest('[class*="icon"]')) return;
+    // 2. Below equipped item names on the main Gear page (never on icon-only links)
+    document.querySelectorAll('a[href*="item="]').forEach(a => {{
+      if (a.closest('.modal, .selector-modal-list, .item-picker-dialog, [class*="icon"]')) return;
+      const itemName = (a.textContent || '').trim();
+      if (!itemName) return;
+
       const id = getItemId(a);
       if (!id) return;
       const variants = UPGRADE_VARIANTS[id];
       if (!variants || variants.length < 2) return;
+
+      const itemInfo = DB_MAP && DB_MAP[id];
+      if (itemInfo && QUALITY_COLORS[itemInfo.quality]) {{
+        a.style.color = QUALITY_COLORS[itemInfo.quality];
+      }}
+
       const host = a.parentElement;
       if (!host) return;
 
@@ -289,17 +306,23 @@ tooltip_script = f"""
         return;
       }}
 
-      const itemName = (a.textContent || '').trim();
-      sel = makeDropdown(variants, id);
+      sel = makeDropdown(variants, id, 'fm-slot-sel');
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
         const cid = sel.value;
         a.click();
-        setTimeout(() => {{
-          equipVariantInOpenModal(cid, itemName);
-        }}, 120);
+        let tries = 0;
+        const poll = setInterval(() => {{
+          tries++;
+          if (document.querySelector('.modal.show')) {{
+            clearInterval(poll);
+            equipVariantInOpenModal(cid, itemName);
+          }} else if (tries > 20) {{
+            clearInterval(poll);
+          }}
+        }}, 50);
       }});
-      host.appendChild(sel);
+      a.insertAdjacentElement('afterend', sel);
     }});
   }}
 
