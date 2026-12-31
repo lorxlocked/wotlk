@@ -45,6 +45,31 @@ jobs:
           make proto
           make items
 
+      - name: Export Exact Go Protobuf Stat & Gem Enums
+        run: |
+          PROTO_PKG=$(grep -o '"[^"]*/sim/core/proto"' sim/core/items/items.go | head -n 1)
+          cat << EOF > dump_enums.go
+          package main
+          import (
+            "encoding/json"
+            "os"
+            $PROTO_PKG
+          )
+          func main() {
+            out := map[string]interface{}{
+              "stats": proto.Stat_value,
+              "statNames": proto.Stat_name,
+              "gems": proto.GemColor_value,
+              "gemNames": proto.GemColor_name,
+            }
+            b, _ := json.Marshal(out)
+            os.WriteFile("/tmp/fm_enums.json", b, 0644)
+          }
+          EOF
+          go run dump_enums.go
+          rm -f dump_enums.go
+          cat /tmp/fm_enums.json
+
       - name: Apply Whitemane Frostmourne Class Reworks & Exact Proto-Mapped Items
         run: |
           python3 - << 'EOF'
@@ -85,29 +110,17 @@ jobs:
               with open(ret_ds, "w") as f:
                   f.write(c)
 
-          # 4. Parse exact Stat and GemColor enum indices directly from proto/common.proto
-          stat_enum = {}
-          gem_enum = {}
-          if os.path.exists("proto/common.proto"):
-              with open("proto/common.proto", "r") as f:
-                  ptxt = f.read()
-              m_stat = re.search(r'enum\s+Stat\s*\{([^}]+)\}', ptxt)
-              if m_stat:
-                  for name, num in re.findall(r'(Stat\w+)\s*=\s*(\d+)\s*;', m_stat.group(1)):
-                      stat_enum[name] = int(num)
-              m_gem = re.search(r'enum\s+GemColor\s*\{([^}]+)\}', ptxt)
-              if m_gem:
-                  for name, num in re.findall(r'(GemColor\w+)\s*=\s*(\d+)\s*;', m_gem.group(1)):
-                      gem_enum[name] = int(num)
+          # 4. Load exact Go proto.Stat and proto.GemColor mappings
+          with open("/tmp/fm_enums.json", "r") as f:
+              enums = json.load(f)
+          stat_enum = enums["stats"]
+          gem_enum = enums["gems"]
 
-          with open("/tmp/fm_stat_enum.json", "w") as f:
-              json.dump({"stats": stat_enum, "gems": gem_enum}, f)
-
-          def build_stats(str_v=0, agi=0, sta=0, intel=0, spi=0, sp=0, ap=0, rap=0, hit=0, crit=0, haste=0, arp=0, exp=0):
+          def build_stats(str_v=0, agi=0, sta=0, intel=0, spi=0, sp=0, ap=0, hit=0, crit=0, haste=0, arp=0, exp=0):
               m = {}
               def put(k, v):
                   if v and k in stat_enum:
-                      m[stat_enum[k]] = v
+                      m[int(stat_enum[k])] = v
               put("StatStrength", str_v)
               put("StatAgility", agi)
               put("StatStamina", sta)
@@ -115,20 +128,14 @@ jobs:
               put("StatSpirit", spi)
               put("StatSpellPower", sp)
               put("StatAttackPower", ap)
-              put("StatRangedAttackPower", rap or ap)
               put("StatMeleeHit", hit)
-              put("StatSpellHit", hit)
               put("StatMeleeCrit", crit)
-              put("StatSpellCrit", crit)
               put("StatMeleeHaste", haste)
-              put("StatSpellHaste", haste)
               put("StatArmorPenetration", arp)
               put("StatExpertise", exp)
               return m
 
-          red_sock = gem_enum.get("GemColorRed", 2)
-          yellow_sock = gem_enum.get("GemColorYellow", 4)
-          blue_sock = gem_enum.get("GemColorBlue", 3)
+          red_sock = int(gem_enum.get("GemColorRed", 2))
 
           # 5. Inject Frostmourne Legendaries & Upgraded Items into db.json & Go
           db_path = "assets/database/db.json"
@@ -281,7 +288,7 @@ jobs:
           python3 - << 'EOF'
           import os, json
 
-          with open("/tmp/fm_stat_enum.json", "r") as f:
+          with open("/tmp/fm_enums.json", "r") as f:
               enums = json.load(f)
 
           pretty_names = {
@@ -295,11 +302,11 @@ jobs:
               "StatRangedAttackPower": "Ranged Attack Power",
               "StatFeralAttackPower": "Feral Attack Power",
               "StatMeleeHit": "Hit Rating",
-              "StatSpellHit": "Hit Rating",
+              "StatSpellHit": "Spell Hit Rating",
               "StatMeleeCrit": "Critical Strike Rating",
-              "StatSpellCrit": "Critical Strike Rating",
+              "StatSpellCrit": "Spell Critical Strike Rating",
               "StatMeleeHaste": "Haste Rating",
-              "StatSpellHaste": "Haste Rating",
+              "StatSpellHaste": "Spell Haste Rating",
               "StatExpertise": "Expertise Rating",
               "StatArmorPenetration": "Armor Penetration Rating",
               "StatDefense": "Defense Rating",
@@ -313,14 +320,14 @@ jobs:
               "StatMP5": "MP5"
           }
           stat_names_js = {}
-          for k, idx in enums.get("stats", {}).items():
+          for idx_str, k in enums.get("statNames", {}).items():
               if k in pretty_names:
-                  stat_names_js[str(idx)] = pretty_names[k]
+                  stat_names_js[str(idx_str)] = pretty_names[k]
 
           gem_names_js = {}
-          for k, idx in enums.get("gems", {}).items():
-              if idx > 0:
-                  gem_names_js[str(idx)] = k.replace("GemColor", "")
+          for idx_str, k in enums.get("gemNames", {}).items():
+              if int(idx_str) > 0:
+                  gem_names_js[str(idx_str)] = k.replace("GemColor", "")
 
           for root, _, files in os.walk("dist/wotlk"):
               for fn in files:
@@ -392,12 +399,10 @@ jobs:
                 html += '<div style="display:flex;justify-content:space-between;gap:16px"><span>' + it.weaponDamageMin + ' - ' + it.weaponDamageMax + ' Damage</span><span>Speed ' + Number(it.weaponSpeed || 0).toFixed(2) + '</span></div>';
               }}
               if (it.stats) {{
-                const seen = new Set();
                 for (let idx = 0; idx < it.stats.length; idx++) {{
                   const val = it.stats[idx];
                   const label = STAT_NAMES[String(idx)];
-                  if (val && val > 0 && label && !seen.has(label + ':' + val)) {{
-                    seen.add(label + ':' + val);
+                  if (val && val > 0 && label) {{
                     if (PRIMARY_STATS.has(label)) {{
                       html += '<div>+' + val + ' ' + label + '</div>';
                     }} else {{
