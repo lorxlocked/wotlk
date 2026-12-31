@@ -47,13 +47,13 @@ jobs:
 
       - name: Export Exact Go Protobuf Stat & Gem Enums
         run: |
-          PROTO_PKG=$(grep -o '"[^"]*/sim/core/proto"' sim/core/items/items.go | head -n 1)
+          MOD_PATH=$(awk '/^module /{print $2}' go.mod)
           cat << EOF > dump_enums.go
           package main
           import (
             "encoding/json"
             "os"
-            $PROTO_PKG
+            "$MOD_PATH/sim/core/proto"
           )
           func main() {
             out := map[string]interface{}{
@@ -68,7 +68,6 @@ jobs:
           EOF
           go run dump_enums.go
           rm -f dump_enums.go
-          cat /tmp/fm_enums.json
 
       - name: Apply Whitemane Frostmourne Class Reworks & Exact Proto-Mapped Items
         run: |
@@ -265,19 +264,13 @@ jobs:
               with open(db_path, "w") as f:
                   json.dump(db, f)
 
-          # Register custom items in Go after items.go init() using the exact imports from items.go
-          if os.path.isdir("sim/core/items") and go_init_lines:
-              stats_import = '"github.com"'
-              proto_import = '"github.com"'
-              if os.path.exists("sim/core/items/items.go"):
-                  with open("sim/core/items/items.go", "r") as f:
-                      itxt = f.read()
-                      ms = re.search(r'"[^"]+/sim/core/stats"', itxt)
-                      mp = re.search(r'"[^"]+/sim/core/proto"', itxt)
-                      if ms: stats_import = ms.group(0)
-                      if mp: proto_import = mp.group(0)
+          # Register custom items in Go after items.go init() using module path from go.mod
+          if os.path.isdir("sim/core/items") and go_init_lines and os.path.exists("go.mod"):
+              with open("go.mod", "r") as f:
+                  mod_m = re.search(r'^module\s+(\S+)', f.read(), flags=re.M)
+              mod_path = mod_m.group(1) if mod_m else "github.com"
               with open("sim/core/items/zz_frostmourne_items.go", "w") as f:
-                  f.write(f"package items\n\nimport (\n\t{proto_import}\n\t{stats_import}\n)\n\nfunc init() {{\n" + "\n".join(go_init_lines) + "\n}\n")
+                  f.write(f'package items\n\nimport (\n\t"{mod_path}/sim/core/proto"\n\t"{mod_path}/sim/core/stats"\n)\n\nfunc init() {{\n' + "\n".join(go_init_lines) + "\n}\n")
           EOF
 
       - name: Build Full WoWSims Site & WebAssembly via Makefile
