@@ -18,14 +18,14 @@ CUSTOM_GLYPHS = [
         "old_label": "Glyph of Shadow Word: Pain",
     },
     {
-        "enum": "WarriorMajorGlyph",
+        "enum": "WarriorMinorGlyph",
         "name": "GlyphOfShatteringThrow",
         "id": 900002,
         "label": "Glyph of Shattering Throw",
         "desc": "[Frostmourne] Reduces the cast time of Shattering Throw to instant and allows it to be used in any stance.",
         "icon": "ability_warrior_shatteringthrow",
-        "clone_from": "GlyphOfSunderArmor",
-        "old_label": "Glyph of Sunder Armor",
+        "clone_from": "GlyphOfBattle",
+        "old_label": "Glyph of Battle",
     },
     {
         "enum": "PaladinMajorGlyph",
@@ -71,7 +71,7 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "https://zamimg.com" + icon_name + ".jpg"
+    return "https://" + "zamimg.com" + icon_name + ".jpg"
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -93,7 +93,7 @@ def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
 def patch_ts_glyphs():
     confirmed_ts_glyphs = set()
 
-    for root, _, files in os.walk("ui/core/proto"):
+    for root, _, files in os.walk("ui"):
         for fn in files:
             if not fn.endswith(".ts"):
                 continue
@@ -218,18 +218,23 @@ if mode == "write_enum_dumper":
         f.write(code)
     sys.exit(0)
 
-if os.path.exists("Makefile"):
-    with open("Makefile", encoding="utf-8", errors="ignore") as f:
-        mf = f.read()
-    if "fm_data.py patch_ts" not in mf and "npx tsc" in mf:
-        mf = mf.replace("npx tsc", "python3 scripts/fm_data.py patch_ts && npx tsc")
-        with open("Makefile", "w", encoding="utf-8") as f:
-            f.write(mf)
-        print("[fm_data] Hooked Makefile before npx tsc")
+for root, _, files in os.walk("."):
+    if ".git" in root or "node_modules" in root:
+        continue
+    for fn in files:
+        if fn.startswith("Makefile") or fn.endswith(".mk"):
+            p = os.path.join(root, fn)
+            with open(p, encoding="utf-8", errors="ignore") as f:
+                mf = f.read()
+            if "fm_data.py patch_ts" not in mf and "npx tsc" in mf:
+                mf = mf.replace("npx tsc", "python3 scripts/fm_data.py patch_ts && npx tsc")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(mf)
+                print(f"[fm_data] Hooked {p} before npx tsc")
 
 patch_ts_glyphs()
 
-# 1. Shadow Priest: Glyph of Quick Pain (SW:P periodic ticks scale with Spell Haste)
+# 1. Shadow Priest (Major): Glyph of Quick Pain (SW:P periodic ticks scale with Spell Haste)
 swp = "sim/priest/shadow_word_pain.go"
 if os.path.exists(swp):
     c = open(swp, encoding="utf-8", errors="ignore").read()
@@ -248,7 +253,7 @@ for sp_file in ["sim/druid/starfire.go", "sim/druid/wrath.go"]:
         c = re.sub(r"(BonusCoefficient:\s*)([0-9.]+)", lambda m: f"{m.group(1)}{float(m.group(2))*1.12:.4f}", c)
         open(sp_file, "w", encoding="utf-8").write(c)
 
-# 3. Retribution Paladin: 20% Fanaticism Divine Storm reset + Glyph of Reckoning
+# 3. Retribution Paladin (Major): 20% Fanaticism Divine Storm reset + Glyph of Reckoning
 ret_ds = "sim/paladin/divine_storm.go"
 if os.path.exists(ret_ds):
     c = open(ret_ds, encoding="utf-8", errors="ignore").read()
@@ -274,24 +279,24 @@ if os.path.exists(hor_file):
             )
         open(hor_file, "w", encoding="utf-8").write(c)
 
-# 4. Warrior: Glyph of Shattering Throw (instant cast & usable in any stance)
+# 4. Warrior (Minor): Glyph of Shattering Throw (instant cast & usable in any stance)
 st_file = "sim/warrior/shattering_throw.go"
 if os.path.exists(st_file):
     c = open(st_file, encoding="utf-8", errors="ignore").read()
     if "GlyphOfShatteringThrow" not in c:
         c = re.sub(
             r"CastTime:\s*time\.Millisecond\s*\*\s*1500\s*,",
-            "CastTime: core.TernaryDuration(warrior.HasMajorGlyph(proto.WarriorMajorGlyph_GlyphOfShatteringThrow), 0, time.Millisecond*1500),",
+            "CastTime: core.TernaryDuration(warrior.HasMinorGlyph(proto.WarriorMinorGlyph_GlyphOfShatteringThrow), 0, time.Millisecond*1500),",
             c,
         )
         c = re.sub(
             r"StanceMask:\s*BattleStance\s*,",
-            "StanceMask: core.Ternary(warrior.HasMajorGlyph(proto.WarriorMajorGlyph_GlyphOfShatteringThrow), AnyStance, BattleStance),",
+            "StanceMask: core.Ternary(warrior.HasMinorGlyph(proto.WarriorMinorGlyph_GlyphOfShatteringThrow), AnyStance, BattleStance),",
             c,
         )
         open(st_file, "w", encoding="utf-8").write(c)
 
-# 5. Death Knight: Glyph of Army of the Dead (suppresses ghoul taunt)
+# 5. Death Knight (Minor): Glyph of Army of the Dead (suppresses ghoul taunt)
 aotd_file = "sim/deathknight/army_of_the_dead.go"
 if os.path.exists(aotd_file):
     c = open(aotd_file, encoding="utf-8", errors="ignore").read()
