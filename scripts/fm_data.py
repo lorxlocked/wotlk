@@ -2,6 +2,7 @@ import os
 import re
 import json
 import sys
+import time
 import subprocess
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "pre_build"
@@ -99,31 +100,16 @@ def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
         i += 1
     return txt
 
-def inject_proto_and_ui_glyphs():
-    # 1. Append each custom glyph directly before the closing `}` of its enum block in proto/*.proto
-    for g in CUSTOM_GLYPHS:
-        p = g["proto_file"]
-        if os.path.exists(p):
-            txt = open(p).read()
-            if g["name"] not in txt:
-                new_txt = append_to_enum_block(txt, "enum", g["enum"], f"\t{g['name']} = {g['id']};")
-                if new_txt != txt:
-                    open(p, "w").write(new_txt)
-                    os.utime(p, None)
-                    print(f"Added {g['name']} to {p}")
-
-    # 2. Recompile Go and TS protos from the updated .proto files
-    subprocess.run(["make", "proto"], check=True)
-
-    # 3. Ensure generated TS proto enums also contain the entry & clone UI talent glyph metadata
+def patch_ts_glyphs():
+    future_ts = time.time() + 60
     for g in CUSTOM_GLYPHS:
         tp = g["ts_proto_file"]
         if os.path.exists(tp):
             txt = open(tp).read()
             if g["name"] not in txt:
-                new_txt = append_to_enum_block(txt, "enum", g["enum"], f"    {g['name']} = {g['id']},")
-                if new_txt != txt:
-                    open(tp, "w").write(new_txt)
+                txt = append_to_enum_block(txt, "enum", g["enum"], f"    {g['name']} = {g['id']},")
+                open(tp, "w").write(txt)
+            os.utime(tp, (future_ts, future_ts))
 
     for root, _, files in os.walk("ui"):
         for fn in files:
@@ -151,7 +137,21 @@ def inject_proto_and_ui_glyphs():
                         txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
                 if txt != orig:
                     open(p, "w").write(txt)
-                    print(f"Updated UI glyph config in {p}")
+                    os.utime(p, (future_ts, future_ts))
+
+def inject_proto_and_ui_glyphs():
+    for g in CUSTOM_GLYPHS:
+        p = g["proto_file"]
+        if os.path.exists(p):
+            txt = open(p).read()
+            if g["name"] not in txt:
+                new_txt = append_to_enum_block(txt, "enum", g["enum"], f"\t{g['name']} = {g['id']};")
+                if new_txt != txt:
+                    open(p, "w").write(new_txt)
+                    os.utime(p, None)
+
+    subprocess.run(["make", "proto"], check=True)
+    patch_ts_glyphs()
 
 if mode == "pre_proto":
     sys.exit(0)
@@ -182,6 +182,8 @@ if mode == "write_enum_dumper":
     )
     open("dump_enums.go", "w").write(code)
     sys.exit(0)
+
+patch_ts_glyphs()
 
 # 1. Shadow Priest: Glyph of Quick Pain (SW:P periodic ticks scale with Spell Haste)
 swp = "sim/priest/shadow_word_pain.go"
