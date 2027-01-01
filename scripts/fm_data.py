@@ -8,6 +8,8 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "pre_build"
 
 CUSTOM_GLYPHS = [
     {
+        "proto_file": "proto/priest.proto",
+        "ts_proto_file": "ui/core/proto/priest.ts",
         "enum": "PriestMajorGlyph",
         "name": "GlyphOfQuickPain",
         "id": 900001,
@@ -18,16 +20,20 @@ CUSTOM_GLYPHS = [
         "old_label": "Glyph of Shadow Word: Pain",
     },
     {
+        "proto_file": "proto/warrior.proto",
+        "ts_proto_file": "ui/core/proto/warrior.ts",
         "enum": "WarriorMajorGlyph",
         "name": "GlyphOfShatteringThrow",
         "id": 900002,
         "label": "Glyph of Shattering Throw",
         "desc": "[Frostmourne] Reduces the cast time of Shattering Throw to instant and allows it to be used in any stance.",
         "icon": "ability_warrior_shatteringthrow",
-        "clone_from": "GlyphOfVictoryRush",
-        "old_label": "Glyph of Victory Rush",
+        "clone_from": "GlyphOfSunderArmor",
+        "old_label": "Glyph of Sunder Armor",
     },
     {
+        "proto_file": "proto/paladin.proto",
+        "ts_proto_file": "ui/core/proto/paladin.ts",
         "enum": "PaladinMajorGlyph",
         "name": "GlyphOfReckoning",
         "id": 900003,
@@ -38,16 +44,20 @@ CUSTOM_GLYPHS = [
         "old_label": "Glyph of Turn Evil",
     },
     {
+        "proto_file": "proto/deathknight.proto",
+        "ts_proto_file": "ui/core/proto/deathknight.ts",
         "enum": "DeathknightMinorGlyph",
         "name": "GlyphOfArmyOfTheDead",
         "id": 900004,
         "label": "Glyph of Army of the Dead",
         "desc": "[Frostmourne] The ghouls summoned by your Army of the Dead no longer taunt their target.",
         "icon": "spell_deathknight_armyofthedead",
-        "clone_from": "GlyphOfCorpseExplosion",
-        "old_label": "Glyph of Corpse Explosion",
+        "clone_from": "GlyphOfPestilence",
+        "old_label": "Glyph of Pestilence",
     },
     {
+        "proto_file": "proto/druid.proto",
+        "ts_proto_file": "ui/core/proto/druid.ts",
         "enum": "DruidMinorGlyph",
         "name": "GlyphOfTheStars",
         "id": 900005,
@@ -72,32 +82,49 @@ def norm_name(s):
 def glyph_icon_url(icon_name):
     return "https://zamimg.com" + icon_name + ".jpg"
 
+def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
+    m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
+    if not m:
+        return txt
+    start = m.end()
+    depth = 1
+    i = start
+    while i < len(txt) and depth > 0:
+        if txt[i] == "{":
+            depth += 1
+        elif txt[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return txt[:i] + new_line + "\n" + txt[i:]
+        i += 1
+    return txt
+
 def inject_proto_and_ui_glyphs():
-    # 1. Insert each custom glyph directly after its `clone_from` line in proto/*.proto (allowing trailing comments)
-    for root, _, files in os.walk("proto"):
-        for fn in files:
-            if fn.endswith(".proto"):
-                p = os.path.join(root, fn)
-                lines = open(p).read().splitlines()
-                out_lines = []
-                changed = False
-                full_txt = "\n".join(lines)
-                for ln in lines:
-                    out_lines.append(ln)
-                    for g in CUSTOM_GLYPHS:
-                        if g["name"] not in full_txt and re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*;", ln):
-                            indent = re.match(r"^(\s*)", ln).group(1)
-                            out_lines.append(f"{indent}{g['name']} = {g['id']};")
-                            changed = True
-                if changed:
-                    open(p, "w").write("\n".join(out_lines) + "\n")
+    # 1. Append each custom glyph directly before the closing `}` of its enum block in proto/*.proto
+    for g in CUSTOM_GLYPHS:
+        p = g["proto_file"]
+        if os.path.exists(p):
+            txt = open(p).read()
+            if g["name"] not in txt:
+                new_txt = append_to_enum_block(txt, "enum", g["enum"], f"\t{g['name']} = {g['id']};")
+                if new_txt != txt:
+                    open(p, "w").write(new_txt)
                     os.utime(p, None)
-                    print(f"Injected custom glyphs into {p}")
+                    print(f"Added {g['name']} to {p}")
 
     # 2. Recompile Go and TS protos from the updated .proto files
     subprocess.run(["make", "proto"], check=True)
 
-    # 3. Clone UI talent glyph metadata entries in ui/core/talents/*.ts
+    # 3. Ensure generated TS proto enums also contain the entry & clone UI talent glyph metadata
+    for g in CUSTOM_GLYPHS:
+        tp = g["ts_proto_file"]
+        if os.path.exists(tp):
+            txt = open(tp).read()
+            if g["name"] not in txt:
+                new_txt = append_to_enum_block(txt, "enum", g["enum"], f"    {g['name']} = {g['id']},")
+                if new_txt != txt:
+                    open(tp, "w").write(new_txt)
+
     for root, _, files in os.walk("ui"):
         for fn in files:
             if fn.endswith(".ts"):
@@ -105,18 +132,6 @@ def inject_proto_and_ui_glyphs():
                 txt = open(p, errors="ignore").read()
                 orig = txt
                 for g in CUSTOM_GLYPHS:
-                    if g["clone_from"] in txt and g["name"] not in txt:
-                        new_lines = []
-                        for ln in txt.splitlines():
-                            new_lines.append(ln)
-                            m_eq = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*,", ln)
-                            m_col = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*:\s*\d+\s*,", ln)
-                            if m_eq:
-                                new_lines.append(f"{m_eq.group(1)}{g['name']} = {g['id']},")
-                            elif m_col:
-                                new_lines.append(f"{m_col.group(1)}{g['name']}: {g['id']},")
-                        txt = "\n".join(new_lines) + ("\n" if orig.endswith("\n") else "")
-
                     key_old = f"[{g['enum']}.{g['clone_from']}]"
                     key_new = f"[{g['enum']}.{g['name']}]"
                     if key_old in txt and key_new not in txt:
@@ -136,7 +151,7 @@ def inject_proto_and_ui_glyphs():
                         txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
                 if txt != orig:
                     open(p, "w").write(txt)
-                    print(f"Updated TS glyph definitions in {p}")
+                    print(f"Updated UI glyph config in {p}")
 
 if mode == "pre_proto":
     sys.exit(0)
