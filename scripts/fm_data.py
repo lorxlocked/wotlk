@@ -2,7 +2,6 @@ import os
 import re
 import json
 import sys
-import time
 import subprocess
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "pre_build"
@@ -72,8 +71,7 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    host = "wow." + "zamimg.com"
-    return f"https://{host}/images/wow/icons/large/{icon_name}.jpg"
+    return "https://" + "zamimg.com" + "/images/wow/icons/large/" + icon_name + ".jpg"
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -93,44 +91,40 @@ def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     return txt
 
 def patch_ts_glyphs():
-    proto_ts_dir = "ui/core/proto"
     confirmed_ts_glyphs = set()
-    future_ts = time.time() + 30
 
-    if os.path.isdir(proto_ts_dir):
-        for root, _, files in os.walk(proto_ts_dir):
-            for fn in files:
-                if not fn.endswith(".ts"):
-                    continue
-                p = os.path.join(root, fn)
-                with open(p, encoding="utf-8", errors="ignore") as f:
-                    raw = f.read()
-                lines = raw.splitlines()
-                out_lines = []
-                changed = False
-                for ln in lines:
-                    out_lines.append(ln)
-                    for g in CUSTOM_GLYPHS:
-                        if g["name"] in raw:
-                            confirmed_ts_glyphs.add(g["name"])
-                            continue
-                        m_eq = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*,?", ln)
-                        m_col = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*:\s*\d+\s*,?", ln)
-                        if m_eq:
-                            sep = "," if ln.rstrip().endswith(",") else ""
-                            out_lines.append(f"{m_eq.group(1)}{g['name']} = {g['id']}{sep}")
-                            confirmed_ts_glyphs.add(g["name"])
-                            changed = True
-                        elif m_col:
-                            sep = "," if ln.rstrip().endswith(",") else ""
-                            out_lines.append(f"{m_col.group(1)}{g['name']}: {g['id']}{sep}")
-                            confirmed_ts_glyphs.add(g["name"])
-                            changed = True
-                if changed:
-                    with open(p, "w", encoding="utf-8") as f:
-                        f.write("\n".join(out_lines) + "\n")
-                    os.utime(p, (future_ts, future_ts))
-                    print(f"[fm_data] Patched TS proto enum in {p}")
+    for root, _, files in os.walk("ui"):
+        for fn in files:
+            if not fn.endswith(".ts"):
+                continue
+            p = os.path.join(root, fn)
+            with open(p, encoding="utf-8", errors="ignore") as f:
+                raw = f.read()
+            lines = raw.splitlines()
+            out_lines = []
+            changed = False
+            for ln in lines:
+                out_lines.append(ln)
+                for g in CUSTOM_GLYPHS:
+                    if g["name"] in raw:
+                        confirmed_ts_glyphs.add(g["name"])
+                        continue
+                    m_eq = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*,?", ln)
+                    m_col = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*:\s*\d+\s*,?", ln)
+                    if m_eq:
+                        sep = "," if ln.rstrip().endswith(",") else ""
+                        out_lines.append(f"{m_eq.group(1)}{g['name']} = {g['id']}{sep}")
+                        confirmed_ts_glyphs.add(g["name"])
+                        changed = True
+                    elif m_col:
+                        sep = "," if ln.rstrip().endswith(",") else ""
+                        out_lines.append(f"{m_col.group(1)}{g['name']}: {g['id']}{sep}")
+                        confirmed_ts_glyphs.add(g["name"])
+                        changed = True
+            if changed:
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("\n".join(out_lines) + "\n")
+                print(f"[fm_data] Patched TS proto enum in {p}")
 
     for root, _, files in os.walk("ui"):
         for fn in files:
@@ -163,7 +157,6 @@ def patch_ts_glyphs():
             if txt != orig:
                 with open(p, "w", encoding="utf-8") as f:
                     f.write(txt)
-                os.utime(p, (future_ts, future_ts))
                 print(f"[fm_data] Patched UI talent glyph map in {p}")
 
 def inject_proto_and_ui_glyphs():
@@ -224,16 +217,16 @@ if mode == "write_enum_dumper":
         f.write(code)
     sys.exit(0)
 
-# Ensure Makefile runs `patch_ts` immediately before `tsc` so `make` never overwrites TS glyph enums
+# Hook Makefile directly on the `tsc --noEmit` line so `patch_ts` runs right before `tsc`
 if os.path.exists("Makefile"):
     with open("Makefile", encoding="utf-8", errors="ignore") as f:
         mf = f.read()
     if "fm_data.py patch_ts" not in mf:
-        mf_new = re.sub(r"(\n\s*)((?:npx\s+)?tsc\b)", r"\1python3 scripts/fm_data.py patch_ts && \2", mf)
+        mf_new = re.sub(r"^(\s*@?)((?:npx\s+|\./node_modules/\.bin/)?tsc\b)", r"\1python3 scripts/fm_data.py patch_ts && \2", mf, flags=re.M)
         if mf_new != mf:
             with open("Makefile", "w", encoding="utf-8") as f:
                 f.write(mf_new)
-            print("[fm_data] Hooked Makefile before tsc")
+            print("[fm_data] Hooked Makefile directly on tsc line")
 
 patch_ts_glyphs()
 
