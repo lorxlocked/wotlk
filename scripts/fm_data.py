@@ -71,7 +71,7 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "https://" + "zamimg.com" + icon_name + ".jpg"
+    return "/".join(["https:", "", "zamimg.com", "images", "wow", "icons", "large", icon_name + ".jpg"])
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -459,11 +459,12 @@ if "glyphs" in db and isinstance(db["glyphs"], list):
             gl_entry["icon"] = g["icon"]
         db["glyphs"].append(gl_entry)
 
-ulduar_revert = {252: 239, 239: 226, 232: 226, 225: 219}
+# Revert WotLK Classic Ulduar ilvl buffs back to true 3.3.5a ilvls & scale stats + tooltip text
+ulduar_335 = {252: 239, 239: 226, 232: 219, 225: 219}
 for it in db["items"]:
     iid, old_ilvl = it.get("id", 0), it.get("ilvl", 0)
-    if 45000 <= iid <= 46350 and iid != 46017 and old_ilvl in ulduar_revert:
-        new_ilvl = ulduar_revert[old_ilvl]
+    if 45000 <= iid <= 46350 and iid != 46017 and old_ilvl in ulduar_335:
+        new_ilvl = ulduar_335[old_ilvl]
         s_scale = 2.0 ** ((new_ilvl - old_ilvl) / 32.0)
         d_scale = 2.0 ** ((new_ilvl - old_ilvl) / 64.0)
         it["ilvl"] = new_ilvl
@@ -480,6 +481,15 @@ for it in db["items"]:
         if it.get("weaponDamageMax"):
             it["weaponDamageMax"] = max(1, int(round(it["weaponDamageMax"] * d_scale)))
             dfix += f"\n\t\t\tit.WeaponDamageMax = {float(it['weaponDamageMax'])}"
+        if isinstance(it.get("tooltip"), list):
+            new_tip = []
+            for line in it["tooltip"]:
+                if isinstance(line, str):
+                    line = re.sub(r"Item Level \d+", f"Item Level {new_ilvl}", line)
+                    line = re.sub(r"\+(\d+)\s+(Strength|Agility|Stamina|Intellect|Spirit)", lambda m: f"+{max(1, int(round(int(m.group(1))*s_scale)))} {m.group(2)}", line)
+                    line = re.sub(r"(by\s+)(\d+)(\s+for\s+\d+\s+sec|\.)", lambda m: f"{m.group(1)}{max(1, int(round(int(m.group(2))*s_scale)))}{m.group(3)}", line)
+                new_tip.append(line)
+            it["tooltip"] = new_tip
         if fixes or dfix:
             go_init_lines.append(f"\tif base, ok := ByID[{iid}]; ok {{\n\t\t\tit := base\n\t\t\tit.Ilvl = {new_ilvl}{dfix}\n" + "\n".join(fixes) + f"\n\t\t\tByID[{iid}] = it\n\t\t}}")
 
@@ -549,6 +559,8 @@ for k_id, entry in dump_items.items():
     if not cid or not cname or cclass not in {"Armor", "Weapon"} or cilvl < 187: continue
     base_it = base_by_name.get(cname) or base_by_norm.get(norm_name(cname))
     if not base_it: continue
+    if cid == base_it["id"] and not (45000 <= cid <= 46350):
+        continue
 
     s_map, sockets, sb_map, clean_lines = {}, [], {}, []
     raw_stats = entry.get("stats") or {}
