@@ -98,20 +98,31 @@ tooltip_script = f"""
     margin-bottom: 1px;
     max-width: 90px;
   }}
-  body.fm-silent-swap .modal,
-  body.fm-silent-swap .modal-backdrop,
-  body.fm-silent-swap .base-modal,
-  body.fm-silent-swap [role="dialog"] {{
-    opacity: 0 !important;
-    pointer-events: none !important;
-    transition: none !important;
-  }}
 </style>
 <script>
 (function() {{
   let DB_MAP = null;
   const PROC_CACHE = {{}};
   let activeHoverId = null;
+  let cloakStyle = null;
+
+  function setModalCloak(hide) {{
+    if (hide) {{
+      if (!cloakStyle) {{
+        cloakStyle = document.createElement('style');
+        cloakStyle.id = 'fm-modal-cloak';
+        cloakStyle.textContent = (
+          '[class*="modal"], [class*="dialog"], [class*="backdrop"], [role="dialog"] {{' +
+          '  opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; transition: none !important;' +
+          '}}'
+        );
+        document.head.appendChild(cloakStyle);
+      }}
+    }} else if (cloakStyle) {{
+      cloakStyle.remove();
+      cloakStyle = null;
+    }}
+  }}
 
   fetch('/wotlk/assets/database/db.json')
     .then(r => r.json())
@@ -298,7 +309,7 @@ tooltip_script = f"""
 
   function getModalRoot(list) {{
     if (!list) return null;
-    return list.closest('.modal, .base-modal, [role="dialog"]') || list.parentElement.parentElement || document.body;
+    return list.closest('[class*="modal"], [class*="dialog"], [role="dialog"]') || list.parentElement.parentElement || document.body;
   }}
 
   function findPhaseSelect(modalRoot) {{
@@ -317,13 +328,14 @@ tooltip_script = f"""
         'button.btn-close, button.close, [aria-label="Close"], .modal-header button'
       );
       if (closeBtn) closeBtn.click();
+      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }}));
     }}
     let checks = 0;
     const waitClosed = setInterval(() => {{
       checks++;
       if (!getOpenList() || checks > 25) {{
         clearInterval(waitClosed);
-        document.body.classList.remove('fm-silent-swap');
+        setModalCloak(false);
       }}
     }}, 25);
   }}
@@ -436,7 +448,7 @@ tooltip_script = f"""
 
     const equippedGroupToId = {{}};
     document.querySelectorAll('a[href*="item="]').forEach(a => {{
-      if (a.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
+      if (a.closest('[class*="modal"], [class*="dialog"], [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
       const id = getItemId(a);
       if (id && ID_TO_GROUP[id]) {{
         equippedGroupToId[ID_TO_GROUP[id]] = id;
@@ -481,7 +493,7 @@ tooltip_script = f"""
     // 2. Below equipped item names on the main Gear page (never on center paperdoll icons)
     const processedSlots = new Set();
     document.querySelectorAll('a[href*="item="]').forEach(a => {{
-      if (a.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
+      if (a.closest('[class*="modal"], [class*="dialog"], [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
       const slotEl = findSlotContainer(a);
       if (!slotEl || processedSlots.has(slotEl)) return;
       processedSlots.add(slotEl);
@@ -518,7 +530,7 @@ tooltip_script = f"""
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
         const cid = sel.value;
-        document.body.classList.add('fm-silent-swap');
+        setModalCloak(true);
         a.click();
         let tries = 0;
         const poll = setInterval(() => {{
