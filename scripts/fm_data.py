@@ -15,6 +15,7 @@ CUSTOM_GLYPHS = [
         "desc": "[Frostmourne] Your Shadow Word: Pain periodic damage ticks now scale with your Spell Haste.",
         "icon": "spell_shadow_shadowwordpain",
         "clone_from": "GlyphOfShadowWordPain",
+        "old_label": "Glyph of Shadow Word: Pain",
     },
     {
         "enum": "WarriorMajorGlyph",
@@ -24,6 +25,7 @@ CUSTOM_GLYPHS = [
         "desc": "[Frostmourne] Reduces the cast time of Shattering Throw to instant and allows it to be used in any stance.",
         "icon": "ability_warrior_shatteringthrow",
         "clone_from": "GlyphOfVictoryRush",
+        "old_label": "Glyph of Victory Rush",
     },
     {
         "enum": "PaladinMajorGlyph",
@@ -33,6 +35,7 @@ CUSTOM_GLYPHS = [
         "desc": "[Frostmourne] Your Hand of Reckoning spell no longer taunts the target and can deal damage to targets immune to taunt.",
         "icon": "spell_holy_unyieldingfaith",
         "clone_from": "GlyphOfTurnEvil",
+        "old_label": "Glyph of Turn Evil",
     },
     {
         "enum": "DeathknightMinorGlyph",
@@ -42,6 +45,7 @@ CUSTOM_GLYPHS = [
         "desc": "[Frostmourne] The ghouls summoned by your Army of the Dead no longer taunt their target.",
         "icon": "spell_deathknight_armyofthedead",
         "clone_from": "GlyphOfCorpseExplosion",
+        "old_label": "Glyph of Corpse Explosion",
     },
     {
         "enum": "DruidMinorGlyph",
@@ -51,6 +55,7 @@ CUSTOM_GLYPHS = [
         "desc": "[Frostmourne] Your Moonkin Form appears as a celestial Astral Form instead of a Moonkin.",
         "icon": "spell_nature_starfall",
         "clone_from": "GlyphOfAquaticForm",
+        "old_label": "Glyph of Aquatic Form",
     },
 ]
 
@@ -65,7 +70,7 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "https://" + "zamimg.com" + icon_name + ".jpg"
+    return "https://zamimg.com" + "/images/wow/icons/large/" + icon_name + ".jpg"
 
 def inject_proto_and_ui_glyphs():
     for root, _, files in os.walk("proto"):
@@ -76,11 +81,13 @@ def inject_proto_and_ui_glyphs():
                 orig = txt
                 for g in CUSTOM_GLYPHS:
                     if f"enum {g['enum']}" in txt and g["name"] not in txt:
+                        # Append at the END of the enum block so the = 0 entry stays first (proto3 requirement)
                         txt = re.sub(
-                            r"(enum\s+" + re.escape(g["enum"]) + r"\s*\{)",
-                            r"\1\n\t" + f"{g['name']} = {g['id']};",
+                            r"(enum\s+" + re.escape(g["enum"]) + r"\s*\{[^}]*?)(\})",
+                            r"\1\t" + f"{g['name']} = {g['id']};\n" + r"\2",
                             txt,
                             count=1,
+                            flags=re.S,
                         )
                 if txt != orig:
                     open(p, "w").write(txt)
@@ -97,33 +104,33 @@ def inject_proto_and_ui_glyphs():
                 for g in CUSTOM_GLYPHS:
                     if f"export enum {g['enum']}" in txt and g["name"] not in txt:
                         txt = re.sub(
-                            r"(export\s+enum\s+" + re.escape(g["enum"]) + r"\s*\{)",
-                            r"\1\n    " + f"{g['name']} = {g['id']},",
-                            txt,
-                            count=1,
-                        )
-                    key_old = f"[{g['enum']}.{g['clone_from']}]"
-                    key_new = f"[{g['enum']}.{g['name']}]"
-                    if key_old in txt and key_new not in txt:
-                        new_block = (
-                            f"\n\t{key_new}: {{\n"
-                            f"\t\tname: {json.dumps(g['label'])},\n"
-                            f"\t\tdescription: {json.dumps(g['desc'])},\n"
-                            f"\t\ticonUrl: '{glyph_icon_url(g['icon'])}',\n"
-                            f"\t}},"
-                        )
-                        txt = re.sub(
-                            r"(\[" + re.escape(g["enum"]) + r"\." + re.escape(g["clone_from"]) + r"\]\s*:\s*\{[^}]*\},)",
-                            r"\1" + new_block,
+                            r"(export\s+enum\s+" + re.escape(g["enum"]) + r"\s*\{[^}]*?)(\})",
+                            r"\1    " + f"{g['name']} = {g['id']},\n" + r"\2",
                             txt,
                             count=1,
                             flags=re.S,
                         )
+                    key_old = f"[{g['enum']}.{g['clone_from']}]"
+                    key_new = f"[{g['enum']}.{g['name']}]"
+                    if key_old in txt and key_new not in txt:
+                        pat = r"(\[" + re.escape(g["enum"]) + r"\." + re.escape(g["clone_from"]) + r"\]\s*:\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\},)"
+                        def clone_entry(m):
+                            blk = m.group(1)
+                            cloned = blk.replace(key_old, key_new)
+                            cloned = cloned.replace(g["old_label"], g["label"])
+                            cloned = re.sub(
+                                r"(description\s*:\s*)(['\"`]).*?\2",
+                                lambda dm: dm.group(1) + json.dumps(g["desc"]),
+                                cloned,
+                                count=1,
+                                flags=re.S,
+                            )
+                            return blk + "\n\t" + cloned
+                        txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
                 if txt != orig:
                     open(p, "w").write(txt)
 
 if mode == "pre_proto":
-    # Defer glyph injection until after `make items` so gen_db does not fail looking up custom IDs
     sys.exit(0)
 
 if mode == "pre_items":
