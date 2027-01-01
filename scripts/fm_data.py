@@ -70,7 +70,7 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "https://zamimg.com" + "/images/wow/icons/large/" + icon_name + ".jpg"
+    return "https://zamimg.com" + icon_name + ".jpg"
 
 def inject_proto_and_ui_glyphs():
     for root, _, files in os.walk("proto"):
@@ -80,13 +80,11 @@ def inject_proto_and_ui_glyphs():
                 txt = open(p).read()
                 orig = txt
                 for g in CUSTOM_GLYPHS:
-                    if f"enum {g['enum']}" in txt and g["name"] not in txt:
-                        # Append at the END of the enum block so the = 0 entry stays first (proto3 requirement)
+                    if g["enum"] in txt and g["name"] not in txt:
                         txt = re.sub(
                             r"(enum\s+" + re.escape(g["enum"]) + r"\s*\{[^}]*?)(\})",
                             r"\1\t" + f"{g['name']} = {g['id']};\n" + r"\2",
                             txt,
-                            count=1,
                             flags=re.S,
                         )
                 if txt != orig:
@@ -95,6 +93,7 @@ def inject_proto_and_ui_glyphs():
 
     subprocess.run(["make", "proto"], check=True)
 
+    # Also patch generated TS proto enums directly and bump mtime so `make` never overwrites them
     for root, _, files in os.walk("ui"):
         for fn in files:
             if fn.endswith(".ts"):
@@ -107,7 +106,6 @@ def inject_proto_and_ui_glyphs():
                             r"(export\s+enum\s+" + re.escape(g["enum"]) + r"\s*\{[^}]*?)(\})",
                             r"\1    " + f"{g['name']} = {g['id']},\n" + r"\2",
                             txt,
-                            count=1,
                             flags=re.S,
                         )
                     key_old = f"[{g['enum']}.{g['clone_from']}]"
@@ -129,6 +127,7 @@ def inject_proto_and_ui_glyphs():
                         txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
                 if txt != orig:
                     open(p, "w").write(txt)
+                    os.utime(p, None)
 
 if mode == "pre_proto":
     sys.exit(0)
