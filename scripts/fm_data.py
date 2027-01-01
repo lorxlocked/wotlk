@@ -71,7 +71,7 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "https://" + "zamimg.com" + "/images/wow/icons/large/" + icon_name + ".jpg"
+    return "https://zamimg.com" + icon_name + ".jpg"
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -93,7 +93,7 @@ def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
 def patch_ts_glyphs():
     confirmed_ts_glyphs = set()
 
-    for root, _, files in os.walk("ui"):
+    for root, _, files in os.walk("ui/core/proto"):
         for fn in files:
             if not fn.endswith(".ts"):
                 continue
@@ -135,12 +135,13 @@ def patch_ts_glyphs():
                 txt = f.read()
             orig = txt
             for g in CUSTOM_GLYPHS:
-                if g["name"] not in confirmed_ts_glyphs:
-                    continue
                 key_old = f"[{g['enum']}.{g['clone_from']}]"
                 key_new = f"[{g['enum']}.{g['name']}]"
-                if key_old in txt and key_new not in txt:
-                    pat = r"(\[" + re.escape(g["enum"]) + r"\." + re.escape(g["clone_from"]) + r"\]\s*:\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\},)"
+                pat = r"\n?\s*\[" + re.escape(g["enum"]) + r"\." + re.escape(g["name"]) + r"\]\s*:\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\},"
+                if g["name"] not in confirmed_ts_glyphs:
+                    txt = re.sub(pat, "", txt, flags=re.S)
+                elif key_old in txt and key_new not in txt:
+                    clone_pat = r"(\[" + re.escape(g["enum"]) + r"\." + re.escape(g["clone_from"]) + r"\]\s*:\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\},)"
                     def clone_entry(m):
                         blk = m.group(1)
                         cloned = blk.replace(key_old, key_new)
@@ -153,11 +154,11 @@ def patch_ts_glyphs():
                             flags=re.S,
                         )
                         return blk + "\n\t" + cloned
-                    txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
+                    txt = re.sub(clone_pat, clone_entry, txt, count=1, flags=re.S)
             if txt != orig:
                 with open(p, "w", encoding="utf-8") as f:
                     f.write(txt)
-                print(f"[fm_data] Patched UI talent glyph map in {p}")
+                print(f"[fm_data] Updated UI talent glyph map in {p}")
 
 def inject_proto_and_ui_glyphs():
     for root, _, files in os.walk("proto"):
@@ -217,16 +218,14 @@ if mode == "write_enum_dumper":
         f.write(code)
     sys.exit(0)
 
-# Hook Makefile directly on the `tsc --noEmit` line so `patch_ts` runs right before `tsc`
 if os.path.exists("Makefile"):
     with open("Makefile", encoding="utf-8", errors="ignore") as f:
         mf = f.read()
-    if "fm_data.py patch_ts" not in mf:
-        mf_new = re.sub(r"^(\s*@?)((?:npx\s+|\./node_modules/\.bin/)?tsc\b)", r"\1python3 scripts/fm_data.py patch_ts && \2", mf, flags=re.M)
-        if mf_new != mf:
-            with open("Makefile", "w", encoding="utf-8") as f:
-                f.write(mf_new)
-            print("[fm_data] Hooked Makefile directly on tsc line")
+    if "fm_data.py patch_ts" not in mf and "npx tsc" in mf:
+        mf = mf.replace("npx tsc", "python3 scripts/fm_data.py patch_ts && npx tsc")
+        with open("Makefile", "w", encoding="utf-8") as f:
+            f.write(mf)
+        print("[fm_data] Hooked Makefile before npx tsc")
 
 patch_ts_glyphs()
 
