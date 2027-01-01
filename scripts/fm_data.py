@@ -232,8 +232,10 @@ custom_items = []
 arr_len = max(len(base_by_name.get("Val'anyr, Hammer of Ancient Kings", {}).get("stats", [])), max(stat_enum.values(), default=35) + 1)
 
 def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None, min_dmg=None, max_dmg=None, speed=None, sockets=None, socket_bonus=None, tip_lines=None, proc_text=None):
+    is_upgrade_copy = (new_id != base_it["id"]) and (norm_name(new_name) == norm_name(base_it.get("name")))
     clone = json.loads(json.dumps(base_it))
-    clone.update({"id": new_id, "name": new_name, "ilvl": ilvl, "phase": 1})
+    # Set phase=99 on upgraded duplicate variants so the Item Select menu shows strictly 1 base row per item with zero blank scroll gaps
+    clone.update({"id": new_id, "name": new_name, "ilvl": ilvl, "phase": 99 if is_upgrade_copy else 1})
     if quality is not None: clone["quality"] = quality
     if icon and "icon" in clone: clone["icon"] = icon
     if min_dmg is not None and "weaponDamageMin" in clone: clone["weaponDamageMin"] = min_dmg
@@ -255,7 +257,7 @@ def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None
     if tip_lines: custom_tooltips[str(new_id)] = {"lines": tip_lines, "quality": quality or 4}
     elif proc_text: custom_tooltips[str(new_id)] = {"proc": proc_text, "quality": quality or 4}
 
-    if norm_name(new_name) == norm_name(base_it.get("name")):
+    if is_upgrade_copy:
         g_key = f"{norm_name(new_name)}::{base_it.get('type', '')}::{base_it.get('armorType', '')}::{base_it.get('weaponType', '')}"
         b_ilvl, b_qual = base_it.get("ilvl", 200), base_it.get("quality", 4)
         b_lbl = f"{b_ilvl} Blue" if (b_qual == 3 and ilvl == b_ilvl) else f"Base ({b_ilvl})"
