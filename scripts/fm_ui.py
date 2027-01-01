@@ -7,27 +7,50 @@ custom_tips = json.load(open("/tmp/fm_custom_tips.json"))
 upgrade_groups = json.load(open("/tmp/fm_upgrade_groups.json"))
 
 pretty_names = {
-    "StatStrength": "Strength", "StatAgility": "Agility", "StatStamina": "Stamina",
-    "StatIntellect": "Intellect", "StatSpirit": "Spirit", "StatSpellPower": "Spell Power",
-    "StatAttackPower": "Attack Power", "StatMeleeHit": "Hit Rating",
-    "StatMeleeCrit": "Critical Strike Rating", "StatMeleeHaste": "Haste Rating",
-    "StatExpertise": "Expertise Rating", "StatArmorPenetration": "Armor Penetration Rating",
-    "StatDefense": "Defense Rating", "StatDodge": "Dodge Rating", "StatParry": "Parry Rating",
-    "StatBlock": "Block Rating", "StatBlockValue": "Block Value",
-    "StatResilience": "Resilience Rating", "StatArmor": "Armor",
-    "StatBonusArmor": "Bonus Armor", "StatMP5": "MP5",
+    "StatStrength": "Strength",
+    "StatAgility": "Agility",
+    "StatStamina": "Stamina",
+    "StatIntellect": "Intellect",
+    "StatSpirit": "Spirit",
+    "StatSpellPower": "Spell Power",
+    "StatAttackPower": "Attack Power",
+    "StatMeleeHit": "Hit Rating",
+    "StatMeleeCrit": "Critical Strike Rating",
+    "StatMeleeHaste": "Haste Rating",
+    "StatExpertise": "Expertise Rating",
+    "StatArmorPenetration": "Armor Penetration Rating",
+    "StatDefense": "Defense Rating",
+    "StatDodge": "Dodge Rating",
+    "StatParry": "Parry Rating",
+    "StatBlock": "Block Rating",
+    "StatBlockValue": "Block Value",
+    "StatResilience": "Resilience Rating",
+    "StatArmor": "Armor",
+    "StatBonusArmor": "Bonus Armor",
+    "StatMP5": "MP5",
 }
-stat_names_js = {str(i): pretty_names[k] for i, k in enums.get("statNames", {}).items() if k in pretty_names}
-gem_names_js = {str(i): k.replace("GemColor", "") for i, k in enums.get("gemNames", {}).items() if int(i) > 0}
 
-id_to_variants, id_to_group_key = {}, {}
+stat_names_js = {
+    str(i): pretty_names[k]
+    for i, k in enums.get("statNames", {}).items()
+    if k in pretty_names
+}
+gem_names_js = {
+    str(i): k.replace("GemColor", "")
+    for i, k in enums.get("gemNames", {}).items()
+    if int(i) > 0
+}
+
+id_to_variants = {}
+id_to_group_key = {}
 for g_key, variants in upgrade_groups.items():
     sorted_v = sorted(variants, key=lambda x: (x["ilvl"], x["quality"]))
     for v in sorted_v:
         id_to_variants[str(v["id"])] = sorted_v
         id_to_group_key[str(v["id"])] = g_key
 
-open("dist/wotlk/tooltips.js", "w").write("window.whTooltips = { colorLinks: false, iconizeLinks: false, renameLinks: false };\n")
+with open("dist/wotlk/tooltips.js", "w") as f:
+    f.write("window.whTooltips = { colorLinks: false, iconizeLinks: false, renameLinks: false };\n")
 
 for root, _, files in os.walk("dist/wotlk"):
     for fn in files:
@@ -48,25 +71,38 @@ tooltip_script = f"""
 <style>
   .wowhead-tooltip {{ display: none !important; }}
   .fm-ilvl-select {{
-    background: #182032; color: #ffd100; border: 1px solid #4c5b7a;
-    border-radius: 3px; font-weight: bold; cursor: pointer;
-    height: auto !important; width: auto !important;
+    background: #182032;
+    color: #ffd100;
+    border: 1px solid #4c5b7a;
+    border-radius: 3px;
+    font-weight: bold;
+    cursor: pointer;
+    height: auto !important;
+    width: auto !important;
   }}
   .fm-ilvl-select:hover {{ border-color: #ffd100; }}
   .fm-ilvl-select.fm-modal-sel {{
-    display: inline-block; font-size: 11px; padding: 1px 4px;
-    margin-left: 6px; vertical-align: middle; max-width: 96px;
+    display: inline-block;
+    font-size: 11px;
+    padding: 1px 4px;
+    margin-left: 6px;
+    vertical-align: middle;
+    max-width: 96px;
   }}
   .fm-ilvl-select.fm-slot-sel {{
-    display: inline-block; font-size: 10px; line-height: 1.2;
-    padding: 0px 4px; margin-top: 2px; margin-bottom: 1px; max-width: 90px;
+    display: inline-block;
+    font-size: 10px;
+    line-height: 1.2;
+    padding: 0px 4px;
+    margin-top: 2px;
+    margin-bottom: 1px;
+    max-width: 90px;
   }}
   body.fm-silent-swap .modal,
-  body.fm-silent-swap .modal.show,
   body.fm-silent-swap .modal-backdrop,
-  body.fm-silent-swap .selector-modal {{
+  body.fm-silent-swap .base-modal,
+  body.fm-silent-swap [role="dialog"] {{
     opacity: 0 !important;
-    visibility: hidden !important;
     pointer-events: none !important;
     transition: none !important;
   }}
@@ -76,14 +112,15 @@ tooltip_script = f"""
   let DB_MAP = null;
   const PROC_CACHE = {{}};
   let activeHoverId = null;
-  let internalFilterActive = false;
 
   fetch('/wotlk/assets/database/db.json')
     .then(r => r.json())
     .then(db => {{
       DB_MAP = {{}};
       if (db && db.items) {{
-        for (const it of db.items) DB_MAP[String(it.id)] = it;
+        for (const it of db.items) {{
+          DB_MAP[String(it.id)] = it;
+        }}
       }}
     }})
     .catch(() => {{}});
@@ -101,7 +138,13 @@ tooltip_script = f"""
     if (!tip) {{
       tip = document.createElement('div');
       tip.id = 'fm-unified-tip';
-      tip.style.cssText = 'position:fixed;z-index:999999;pointer-events:none;background:rgba(12,16,28,0.97);border:1px solid #5c6b8a;border-radius:4px;padding:8px 10px;color:#fff;font:12px/1.4 Arial,sans-serif;max-width:330px;box-shadow:0 4px 14px rgba(0,0,0,0.8);display:none;';
+      tip.style.cssText = (
+        'position:fixed;z-index:999999;pointer-events:none;' +
+        'background:rgba(12,16,28,0.97);border:1px solid #5c6b8a;' +
+        'border-radius:4px;padding:8px 10px;color:#fff;' +
+        'font:12px/1.4 Arial,sans-serif;max-width:330px;' +
+        'box-shadow:0 4px 14px rgba(0,0,0,0.8);display:none;'
+      );
       document.body.appendChild(tip);
     }}
     return tip;
@@ -113,14 +156,23 @@ tooltip_script = f"""
     const color = QUALITY_COLORS[entry.quality || 4] || '#a335ee';
     let html = '';
     entry.lines.forEach((ln, idx) => {{
-      const l = ln.left || '', r = ln.right || '';
-      if (idx === 0) html += '<div style="font-weight:bold;font-size:13px;color:' + color + '">' + l + '</div>';
-      else if (l.startsWith('Item Level ') || l.startsWith('Upgrade Level:')) html += '<div style="color:#ffd100">' + l + '</div>';
-      else if (l === 'Heroic') html += '<div style="color:#1eff00">' + l + '</div>';
-      else if (l.endsWith(' Socket') || l.startsWith('Socket Bonus:')) html += '<div style="color:#9d9d9d">' + l + '</div>';
-      else if (/^(Equip:|Use:|Chance on hit:)/i.test(l)) html += '<div style="color:#1eff00;margin-top:2px">' + l + '</div>';
-      else if (r) html += '<div style="display:flex;justify-content:space-between;gap:16px"><span>' + l + '</span><span>' + r + '</span></div>';
-      else html += '<div>' + l + '</div>';
+      const l = ln.left || '';
+      const r = ln.right || '';
+      if (idx === 0) {{
+        html += '<div style="font-weight:bold;font-size:13px;color:' + color + '">' + l + '</div>';
+      }} else if (l.startsWith('Item Level ') || l.startsWith('Upgrade Level:')) {{
+        html += '<div style="color:#ffd100">' + l + '</div>';
+      }} else if (l === 'Heroic') {{
+        html += '<div style="color:#1eff00">' + l + '</div>';
+      }} else if (l.endsWith(' Socket') || l.startsWith('Socket Bonus:')) {{
+        html += '<div style="color:#9d9d9d">' + l + '</div>';
+      }} else if (/^(Equip:|Use:|Chance on hit:)/i.test(l)) {{
+        html += '<div style="color:#1eff00;margin-top:2px">' + l + '</div>';
+      }} else if (r) {{
+        html += '<div style="display:flex;justify-content:space-between;gap:16px"><span>' + l + '</span><span>' + r + '</span></div>';
+      }} else {{
+        html += '<div>' + l + '</div>';
+      }}
     }});
     return html;
   }}
@@ -131,26 +183,43 @@ tooltip_script = f"""
     const it = DB_MAP[id];
     const color = QUALITY_COLORS[it.quality || 4] || '#a335ee';
     let html = '<div style="font-weight:bold;font-size:13px;color:' + color + '">' + it.name + '</div>';
-    if (it.ilvl) html += '<div style="color:#ffd100">Item Level ' + it.ilvl + '</div>';
+    if (it.ilvl) {{
+      html += '<div style="color:#ffd100">Item Level ' + it.ilvl + '</div>';
+    }}
     if (it.weaponDamageMin && it.weaponDamageMax) {{
-      html += '<div style="display:flex;justify-content:space-between;gap:16px"><span>' + it.weaponDamageMin + ' - ' + it.weaponDamageMax + ' Damage</span><span>Speed ' + Number(it.weaponSpeed || 0).toFixed(2) + '</span></div>';
+      html += (
+        '<div style="display:flex;justify-content:space-between;gap:16px">' +
+        '<span>' + it.weaponDamageMin + ' - ' + it.weaponDamageMax + ' Damage</span>' +
+        '<span>Speed ' + Number(it.weaponSpeed || 0).toFixed(2) + '</span></div>'
+      );
     }}
     if (it.stats) {{
       for (let idx = 0; idx < it.stats.length; idx++) {{
-        const val = it.stats[idx], label = STAT_NAMES[String(idx)];
+        const val = it.stats[idx];
+        const label = STAT_NAMES[String(idx)];
         if (val && val > 0 && label) {{
-          html += PRIMARY_STATS.has(label) ? ('<div>+' + val + ' ' + label + '</div>') : ('<div style="color:#1eff00">Equip: Increases ' + label.toLowerCase() + ' by ' + val + '.</div>');
+          if (PRIMARY_STATS.has(label)) {{
+            html += '<div>+' + val + ' ' + label + '</div>';
+          }} else {{
+            html += '<div style="color:#1eff00">Equip: Increases ' + label.toLowerCase() + ' by ' + val + '.</div>';
+          }}
         }}
       }}
     }}
     if (it.gemSockets && it.gemSockets.length) {{
       for (const s of it.gemSockets) {{
-        if (SOCKET_COLORS[String(s)]) html += '<div style="color:#9d9d9d">' + SOCKET_COLORS[String(s)] + ' Socket</div>';
+        if (SOCKET_COLORS[String(s)]) {{
+          html += '<div style="color:#9d9d9d">' + SOCKET_COLORS[String(s)] + ' Socket</div>';
+        }}
       }}
     }}
-    if (CUSTOM_TIPS[id] && CUSTOM_TIPS[id].proc) html += '<div style="color:#1eff00;margin-top:2px">Equip: ' + CUSTOM_TIPS[id].proc + '</div>';
+    if (CUSTOM_TIPS[id] && CUSTOM_TIPS[id].proc) {{
+      html += '<div style="color:#1eff00;margin-top:2px">Equip: ' + CUSTOM_TIPS[id].proc + '</div>';
+    }}
     if (extraProcs && extraProcs.length) {{
-      for (const pLine of extraProcs) html += '<div style="color:#1eff00;margin-top:2px">' + pLine + '</div>';
+      for (const pLine of extraProcs) {{
+        html += '<div style="color:#1eff00;margin-top:2px">' + pLine + '</div>';
+      }}
     }}
     return html;
   }}
@@ -169,14 +238,22 @@ tooltip_script = f"""
     const statRe = /^Equip:\\s*(Increases|Improves|Restores)\\s+(strength|agility|stamina|intellect|spirit|hit|critical|haste|spell power|attack power|expertise|armor penetration|defense|dodge|parry|block|resilience|armor|spell penetration|\\d+\\s+mana)/i;
     tmp.querySelectorAll('span.q2, td.q2').forEach(el => {{
       const t = (el.textContent || '').trim();
-      if (t && (/^(Use:|Chance on hit:)/i.test(t) || (/^Equip:/i.test(t) && !statRe.test(t))) && !lines.includes(t)) lines.push(t);
+      if (t && (/^(Use:|Chance on hit:)/i.test(t) || (/^Equip:/i.test(t) && !statRe.test(t))) && !lines.includes(t)) {{
+        lines.push(t);
+      }}
     }});
     return lines;
   }}
 
   function showItemTip(id) {{
-    if (Number(id) >= 100000 || id === '46017') {{ showHtmlTip(buildTipHtml(id, null)); return; }}
-    if (PROC_CACHE[id]) {{ showHtmlTip(buildTipHtml(id, PROC_CACHE[id])); return; }}
+    if (Number(id) >= 100000 || id === '46017') {{
+      showHtmlTip(buildTipHtml(id, null));
+      return;
+    }}
+    if (PROC_CACHE[id]) {{
+      showHtmlTip(buildTipHtml(id, PROC_CACHE[id]));
+      return;
+    }}
     showHtmlTip(buildTipHtml(id, null));
     const whHost = atob('bmV0aGVyLndvd2hlYWQuY29t');
     fetch('https://' + whHost + '/wotlk/tooltip/item/' + id)
@@ -185,7 +262,9 @@ tooltip_script = f"""
         if (data && data.tooltip) {{
           const procs = extractProcLines(data.tooltip);
           PROC_CACHE[id] = procs;
-          if (activeHoverId === id && procs.length) showHtmlTip(buildTipHtml(id, procs));
+          if (activeHoverId === id && procs.length) {{
+            showHtmlTip(buildTipHtml(id, procs));
+          }}
         }}
       }})
       .catch(() => {{}});
@@ -213,77 +292,108 @@ tooltip_script = f"""
     return sel;
   }}
 
+  function getOpenList() {{
+    return document.querySelector('.selector-modal-list, .item-picker-dialog ul');
+  }}
+
+  function getModalRoot(list) {{
+    if (!list) return null;
+    return list.closest('.modal, .base-modal, [role="dialog"]') || list.parentElement.parentElement || document.body;
+  }}
+
+  function findPhaseSelect(modalRoot) {{
+    if (!modalRoot) return null;
+    return Array.from(modalRoot.querySelectorAll('select')).find(s =>
+      !s.classList.contains('fm-ilvl-select') &&
+      Array.from(s.options).some(o => /phase/i.test(o.textContent || ''))
+    ) || null;
+  }}
+
   function finishSilentSwap() {{
-    const closeBtn = document.querySelector(
-      '.modal.show .modal-header button, .modal.show .btn-close, .modal.show button.close, .modal.show [aria-label="Close"]'
-    );
-    if (closeBtn) closeBtn.click();
+    const list = getOpenList();
+    if (list) {{
+      const modalRoot = getModalRoot(list);
+      const closeBtn = modalRoot && modalRoot.querySelector(
+        'button.btn-close, button.close, [aria-label="Close"], .modal-header button'
+      );
+      if (closeBtn) closeBtn.click();
+    }}
     let checks = 0;
     const waitClosed = setInterval(() => {{
       checks++;
-      if (!document.querySelector('.modal.show') || checks > 20) {{
+      if (!getOpenList() || checks > 25) {{
         clearInterval(waitClosed);
-        internalFilterActive = false;
         document.body.classList.remove('fm-silent-swap');
       }}
-    }}, 30);
+    }}, 25);
   }}
 
   function equipVariantInOpenModal(cid, itemName, silentClose) {{
-    const findLink = () => document.querySelector(
-      '.modal.show a[href*="item=' + cid + '"], .modal.show [data-wowhead*="item=' + cid + '"]'
-    );
-
-    const clickAndFinish = (el) => {{
-      el.click();
-      const row = el.closest('li');
-      if (row) row.click();
-      internalFilterActive = false;
-      if (silentClose) {{
-        setTimeout(finishSilentSwap, 30);
-      }} else {{
-        setTimeout(updateUI, 40);
-      }}
-    }};
-
-    const direct = findLink();
-    if (direct) {{
-      clickAndFinish(direct);
+    const list = getOpenList();
+    const modalRoot = getModalRoot(list);
+    if (!list || !modalRoot) {{
+      if (silentClose) finishSilentSwap();
       return;
     }}
 
-    const searchInput = document.querySelector('.modal.show input[type="text"], .modal.show input[placeholder*="Search"]');
+    const phaseSel = findPhaseSelect(modalRoot);
+    let prevPhase = null;
+    if (phaseSel) {{
+      prevPhase = phaseSel.value;
+      if (!Array.from(phaseSel.options).some(o => o.value === '99')) {{
+        const opt = document.createElement('option');
+        opt.value = '99';
+        opt.textContent = 'All';
+        opt.hidden = true;
+        phaseSel.appendChild(opt);
+      }}
+      phaseSel.value = '99';
+      phaseSel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    }}
+
+    const searchInput = modalRoot.querySelector('input[type="text"], input[placeholder*="Search"]');
+    const prevSearch = searchInput ? searchInput.value : '';
+    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
     if (searchInput && itemName) {{
-      internalFilterActive = true;
-      const prevVal = searchInput.value;
-      const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       nativeSetter.call(searchInput, itemName);
       searchInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
       searchInput.dispatchEvent(new Event('change', {{ bubbles: true }}));
-
-      let tries = 0;
-      const pollRow = setInterval(() => {{
-        tries++;
-        const mounted = findLink();
-        if (mounted) {{
-          clearInterval(pollRow);
-          clickAndFinish(mounted);
-          if (!silentClose && document.querySelector('.modal.show')) {{
-            setTimeout(() => {{
-              nativeSetter.call(searchInput, prevVal);
-              searchInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
-              setTimeout(updateUI, 120);
-            }}, 40);
-          }}
-        }} else if (tries > 40) {{
-          clearInterval(pollRow);
-          internalFilterActive = false;
-          if (silentClose) finishSilentSwap();
-        }}
-      }}, 30);
-    }} else if (silentClose) {{
-      finishSilentSwap();
     }}
+
+    const restoreFilters = () => {{
+      if (phaseSel && prevPhase !== null) {{
+        phaseSel.value = prevPhase;
+        phaseSel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+      }}
+      if (searchInput) {{
+        nativeSetter.call(searchInput, prevSearch);
+        searchInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      }}
+    }};
+
+    let tries = 0;
+    const pollRow = setInterval(() => {{
+      tries++;
+      const mounted = list.querySelector('a[href*="item=' + cid + '"], [data-wowhead*="item=' + cid + '"]');
+      if (mounted) {{
+        clearInterval(pollRow);
+        mounted.click();
+        const row = mounted.closest('li');
+        if (row) row.click();
+        setTimeout(() => {{
+          restoreFilters();
+          if (silentClose) {{
+            finishSilentSwap();
+          }} else {{
+            setTimeout(updateUI, 80);
+          }}
+        }}, 30);
+      }} else if (tries > 40) {{
+        clearInterval(pollRow);
+        restoreFilters();
+        if (silentClose) finishSilentSwap();
+      }}
+    }}, 25);
   }}
 
   function findSlotContainer(linkEl) {{
@@ -311,14 +421,29 @@ tooltip_script = f"""
   }}
 
   function updateUI() {{
-    // Auto-enable Rare quality filter in Gear Picker modal so 200 Blue dungeon items appear
-    document.querySelectorAll('.modal.show input[type="checkbox"]').forEach(cb => {{
-      if (cb.dataset.fmAutoChecked) return;
-      const lbl = (cb.parentElement && cb.parentElement.textContent || '').trim().toLowerCase();
-      if (lbl === 'rare' && !cb.checked) {{ cb.dataset.fmAutoChecked = '1'; cb.click(); }}
+    const list = getOpenList();
+    if (list) {{
+      const modalRoot = getModalRoot(list);
+      modalRoot.querySelectorAll('input[type="checkbox"]').forEach(cb => {{
+        if (cb.dataset.fmAutoChecked) return;
+        const lbl = (cb.parentElement && cb.parentElement.textContent || '').trim().toLowerCase();
+        if (lbl === 'rare' && !cb.checked) {{
+          cb.dataset.fmAutoChecked = '1';
+          cb.click();
+        }}
+      }});
+    }}
+
+    const equippedGroupToId = {{}};
+    document.querySelectorAll('a[href*="item="]').forEach(a => {{
+      if (a.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
+      const id = getItemId(a);
+      if (id && ID_TO_GROUP[id]) {{
+        equippedGroupToId[ID_TO_GROUP[id]] = id;
+      }}
     }});
 
-    // 1. Inside Gear Picker modal list: default to showing only the base variant per item, with ilvl dropdown
+    // 1. Inside Gear Picker modal list: every item appears once as its base row with an ilvl dropdown
     document.querySelectorAll('.selector-modal-list li, .item-picker-dialog li').forEach(row => {{
       const link = Array.from(row.querySelectorAll('a[href*="item="], [data-wowhead*="item="]')).find(
         el => (el.textContent || '').trim().length > 0 && !el.closest('[class*="icon"]')
@@ -328,26 +453,24 @@ tooltip_script = f"""
       const variants = id ? UPGRADE_VARIANTS[id] : null;
       if (!variants || variants.length < 2) return;
 
-      const baseVariantId = String(variants[0].id);
-      const isActiveRow = row.classList.contains('active');
+      const gKey = ID_TO_GROUP[id];
+      const activeId = (gKey && equippedGroupToId[gKey]) ? equippedGroupToId[gKey] : id;
 
-      // Show only the base item row by default (unless this upgraded row is currently equipped or being searched internally)
-      if (!internalFilterActive && String(id) !== baseVariantId && !isActiveRow) {{
-        row.style.display = 'none';
-        return;
-      }}
-      row.style.display = '';
-
-      const itemInfo = DB_MAP && DB_MAP[id];
+      const itemInfo = DB_MAP && DB_MAP[activeId];
       if (itemInfo && QUALITY_COLORS[itemInfo.quality]) {{
         link.style.color = QUALITY_COLORS[itemInfo.quality];
       }}
 
       const host = link.parentElement;
-      if (!host || host.querySelector('.fm-ilvl-select')) return;
+      if (!host) return;
+      const existingSel = host.querySelector('.fm-ilvl-select');
+      if (existingSel) {{
+        if (existingSel.value !== String(activeId)) existingSel.value = String(activeId);
+        return;
+      }}
 
       const itemName = (link.textContent || '').trim();
-      const sel = makeDropdown(variants, id, 'fm-modal-sel');
+      const sel = makeDropdown(variants, activeId, 'fm-modal-sel');
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
         equipVariantInOpenModal(sel.value, itemName, false);
@@ -358,7 +481,7 @@ tooltip_script = f"""
     // 2. Below equipped item names on the main Gear page (never on center paperdoll icons)
     const processedSlots = new Set();
     document.querySelectorAll('a[href*="item="]').forEach(a => {{
-      if (a.closest('.modal, .selector-modal-list, .item-picker-dialog')) return;
+      if (a.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
       const slotEl = findSlotContainer(a);
       if (!slotEl || processedSlots.has(slotEl)) return;
       processedSlots.add(slotEl);
@@ -400,14 +523,14 @@ tooltip_script = f"""
         let tries = 0;
         const poll = setInterval(() => {{
           tries++;
-          if (document.querySelector('.modal.show')) {{
+          if (getOpenList()) {{
             clearInterval(poll);
             equipVariantInOpenModal(cid, itemName, true);
           }} else if (tries > 30) {{
             clearInterval(poll);
             finishSilentSwap();
           }}
-        }}, 30);
+        }}, 25);
       }});
 
       const wrap = document.createElement('div');
