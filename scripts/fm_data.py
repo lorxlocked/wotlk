@@ -2,7 +2,6 @@ import os
 import re
 import json
 import sys
-import time
 import subprocess
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "pre_build"
@@ -10,7 +9,6 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "pre_build"
 CUSTOM_GLYPHS = [
     {
         "proto_file": "proto/priest.proto",
-        "ts_proto_file": "ui/core/proto/priest.ts",
         "enum": "PriestMajorGlyph",
         "name": "GlyphOfQuickPain",
         "id": 900001,
@@ -22,7 +20,6 @@ CUSTOM_GLYPHS = [
     },
     {
         "proto_file": "proto/warrior.proto",
-        "ts_proto_file": "ui/core/proto/warrior.ts",
         "enum": "WarriorMajorGlyph",
         "name": "GlyphOfShatteringThrow",
         "id": 900002,
@@ -34,7 +31,6 @@ CUSTOM_GLYPHS = [
     },
     {
         "proto_file": "proto/paladin.proto",
-        "ts_proto_file": "ui/core/proto/paladin.ts",
         "enum": "PaladinMajorGlyph",
         "name": "GlyphOfReckoning",
         "id": 900003,
@@ -46,7 +42,6 @@ CUSTOM_GLYPHS = [
     },
     {
         "proto_file": "proto/deathknight.proto",
-        "ts_proto_file": "ui/core/proto/deathknight.ts",
         "enum": "DeathknightMinorGlyph",
         "name": "GlyphOfArmyOfTheDead",
         "id": 900004,
@@ -58,7 +53,6 @@ CUSTOM_GLYPHS = [
     },
     {
         "proto_file": "proto/druid.proto",
-        "ts_proto_file": "ui/core/proto/druid.ts",
         "enum": "DruidMinorGlyph",
         "name": "GlyphOfTheStars",
         "id": 900005,
@@ -81,7 +75,7 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "https://zamimg.com" + icon_name + ".jpg"
+    return "https://zamimg.com" + "/images/wow/icons/large/" + icon_name + ".jpg"
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -101,16 +95,6 @@ def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     return txt
 
 def patch_ts_glyphs():
-    future_ts = time.time() + 60
-    for g in CUSTOM_GLYPHS:
-        tp = g["ts_proto_file"]
-        if os.path.exists(tp):
-            txt = open(tp).read()
-            if g["name"] not in txt:
-                txt = append_to_enum_block(txt, "enum", g["enum"], f"    {g['name']} = {g['id']},")
-                open(tp, "w").write(txt)
-            os.utime(tp, (future_ts, future_ts))
-
     for root, _, files in os.walk("ui"):
         for fn in files:
             if fn.endswith(".ts"):
@@ -118,6 +102,19 @@ def patch_ts_glyphs():
                 txt = open(p, errors="ignore").read()
                 orig = txt
                 for g in CUSTOM_GLYPHS:
+                    if g["name"] not in txt:
+                        # Match `export enum WarriorMajorGlyph {` OR `export const enum WarriorMajorGlyph {`
+                        if re.search(r"\benum\s+" + re.escape(g["enum"]) + r"\s*\{", txt):
+                            txt = append_to_enum_block(txt, "enum", g["enum"], f"    {g['name']} = {g['id']},")
+                        # Also match `export const WarriorMajorGlyph = {` object-style enums
+                        elif re.search(r"\bconst\s+" + re.escape(g["enum"]) + r"\b[^=]*=\s*\{", txt):
+                            txt = re.sub(
+                                r"((?:export\s+)?const\s+" + re.escape(g["enum"]) + r"\b[^=]*=\s*\{)",
+                                r"\1\n    " + f"{g['name']}: {g['id']},",
+                                txt,
+                                count=1,
+                            )
+
                     key_old = f"[{g['enum']}.{g['clone_from']}]"
                     key_new = f"[{g['enum']}.{g['name']}]"
                     if key_old in txt and key_new not in txt:
@@ -137,7 +134,7 @@ def patch_ts_glyphs():
                         txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
                 if txt != orig:
                     open(p, "w").write(txt)
-                    os.utime(p, (future_ts, future_ts))
+                    print(f"Patched TS glyphs in {p}")
 
 def inject_proto_and_ui_glyphs():
     for g in CUSTOM_GLYPHS:
@@ -149,6 +146,7 @@ def inject_proto_and_ui_glyphs():
                 if new_txt != txt:
                     open(p, "w").write(new_txt)
                     os.utime(p, None)
+                    print(f"Added {g['name']} to {p}")
 
     subprocess.run(["make", "proto"], check=True)
     patch_ts_glyphs()
@@ -175,8 +173,7 @@ if mode == "write_enum_dumper":
     code = (
         'package main\nimport (\n\t"encoding/json"\n\t"os"\n\t"' + mod + '/sim/core/proto"\n)\n'
         'func main() {\n\tout := map[string]interface{}{\n'
-        '\t\t"stats": proto.Stat_value,\n\t\t"statNames": proto.Stat_name,\n'
-        '\t\t"gems": proto.GemColor_value,\n\t\t"gemNames": proto.GemColor_name,\n'
+        '\t\t"stats": proto.Stat_value,\n\t\t"statNames": proto.Stat_name,\n\t\t"gems": proto.GemColor_value,\n\t\t"gemNames": proto.GemColor_name,\n'
         '\t}\n'
         '\tb, _ := json.Marshal(out)\n\tos.WriteFile("/tmp/fm_enums.json", b, 0644)\n}\n'
     )
