@@ -82,13 +82,24 @@ def patch_ts_glyphs():
                 txt = open(p, errors="ignore").read()
                 orig = txt
                 for g in CUSTOM_GLYPHS:
-                    if re.search(r"\benum\s+" + re.escape(g["enum"]) + r"\b", txt) and g["name"] not in txt:
-                        txt = re.sub(
-                            r"((?:export\s+(?:const\s+)?)?enum\s+" + re.escape(g["enum"]) + r"\s*\{[^}]*?)(\})",
-                            r"\1    " + f"{g['name']} = {g['id']},\n" + r"\2",
-                            txt,
-                            flags=re.S,
-                        )
+                    if g["name"] not in txt:
+                        # 1) Standard TS enum: `export enum WarriorMajorGlyph { ... }`
+                        if re.search(r"\benum\s+" + re.escape(g["enum"]) + r"\b", txt):
+                            txt = re.sub(
+                                r"((?:export\s+(?:const\s+)?)?enum\s+" + re.escape(g["enum"]) + r"\s*\{[^}]*?)(\})",
+                                r"\1    " + f"{g['name']} = {g['id']},\n" + r"\2",
+                                txt,
+                                flags=re.S,
+                            )
+                        # 2) Const object enum (protobuf-ts / ts-proto): `export const WarriorMajorGlyph = { ... }`
+                        elif re.search(r"\bconst\s+" + re.escape(g["enum"]) + r"\b[^=]*=\s*\{", txt):
+                            txt = re.sub(
+                                r"((?:export\s+)?const\s+" + re.escape(g["enum"]) + r"\b[^=]*=\s*\{[^}]*?)(\})",
+                                r"\1    " + f"{g['name']}: {g['id']},\n" + r"\2",
+                                txt,
+                                flags=re.S,
+                            )
+
                     key_old = f"[{g['enum']}.{g['clone_from']}]"
                     key_new = f"[{g['enum']}.{g['name']}]"
                     if key_old in txt and key_new not in txt:
