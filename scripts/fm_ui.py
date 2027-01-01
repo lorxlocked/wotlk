@@ -112,8 +112,8 @@ tooltip_script = f"""
         cloakStyle = document.createElement('style');
         cloakStyle.id = 'fm-modal-cloak';
         cloakStyle.textContent = (
-          '[class*="modal"], [class*="dialog"], [class*="backdrop"], [role="dialog"] {{' +
-          '  opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; transition: none !important;' +
+          '.modal, .modal.show, .modal-backdrop, .base-modal, [role="dialog"] {{' +
+          '  opacity: 0 !important; visibility: hidden !important; transition: none !important;' +
           '}}'
         );
         document.head.appendChild(cloakStyle);
@@ -303,13 +303,8 @@ tooltip_script = f"""
     return sel;
   }}
 
-  function getOpenList() {{
-    return document.querySelector('.selector-modal-list, .item-picker-dialog ul');
-  }}
-
-  function getModalRoot(list) {{
-    if (!list) return null;
-    return list.closest('[class*="modal"], [class*="dialog"], [role="dialog"]') || list.parentElement.parentElement || document.body;
+  function getActiveModal() {{
+    return document.querySelector('.modal.show, .base-modal, [role="dialog"]');
   }}
 
   function findPhaseSelect(modalRoot) {{
@@ -321,29 +316,33 @@ tooltip_script = f"""
   }}
 
   function finishSilentSwap() {{
-    const list = getOpenList();
-    if (list) {{
-      const modalRoot = getModalRoot(list);
-      const closeBtn = modalRoot && modalRoot.querySelector(
-        'button.btn-close, button.close, [aria-label="Close"], .modal-header button'
+    const modalRoot = getActiveModal();
+    if (modalRoot) {{
+      const closeBtn = modalRoot.querySelector(
+        'button.btn-close, button.close, [aria-label="Close"], .modal-header button, .close-button'
       );
       if (closeBtn) closeBtn.click();
-      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }}));
+      modalRoot.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true }}));
+      modalRoot.dispatchEvent(new MouseEvent('click', {{ bubbles: true }}));
     }}
+    document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }}));
     let checks = 0;
     const waitClosed = setInterval(() => {{
       checks++;
-      if (!getOpenList() || checks > 25) {{
+      const stillOpen = getActiveModal();
+      if (!stillOpen || checks > 20) {{
         clearInterval(waitClosed);
         setModalCloak(false);
+      }} else if (checks % 4 === 0) {{
+        const btn = stillOpen.querySelector('button.btn-close, button.close, [aria-label="Close"], .modal-header button');
+        if (btn) btn.click();
       }}
     }}, 25);
   }}
 
   function equipVariantInOpenModal(cid, itemName, silentClose) {{
-    const list = getOpenList();
-    const modalRoot = getModalRoot(list);
-    if (!list || !modalRoot) {{
+    const modalRoot = getActiveModal();
+    if (!modalRoot) {{
       if (silentClose) finishSilentSwap();
       return;
     }}
@@ -386,12 +385,13 @@ tooltip_script = f"""
     let tries = 0;
     const pollRow = setInterval(() => {{
       tries++;
-      const mounted = list.querySelector('a[href*="item=' + cid + '"], [data-wowhead*="item=' + cid + '"]');
+      const curModal = getActiveModal();
+      const mounted = curModal && curModal.querySelector('a[href*="item=' + cid + '"], [data-wowhead*="item=' + cid + '"]');
       if (mounted) {{
         clearInterval(pollRow);
-        mounted.click();
         const row = mounted.closest('li');
         if (row) row.click();
+        mounted.click();
         setTimeout(() => {{
           restoreFilters();
           if (silentClose) {{
@@ -399,7 +399,7 @@ tooltip_script = f"""
           }} else {{
             setTimeout(updateUI, 80);
           }}
-        }}, 30);
+        }}, 35);
       }} else if (tries > 40) {{
         clearInterval(pollRow);
         restoreFilters();
@@ -433,9 +433,8 @@ tooltip_script = f"""
   }}
 
   function updateUI() {{
-    const list = getOpenList();
-    if (list) {{
-      const modalRoot = getModalRoot(list);
+    const modalRoot = getActiveModal();
+    if (modalRoot) {{
       modalRoot.querySelectorAll('input[type="checkbox"]').forEach(cb => {{
         if (cb.dataset.fmAutoChecked) return;
         const lbl = (cb.parentElement && cb.parentElement.textContent || '').trim().toLowerCase();
@@ -448,7 +447,7 @@ tooltip_script = f"""
 
     const equippedGroupToId = {{}};
     document.querySelectorAll('a[href*="item="]').forEach(a => {{
-      if (a.closest('[class*="modal"], [class*="dialog"], [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
+      if (a.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
       const id = getItemId(a);
       if (id && ID_TO_GROUP[id]) {{
         equippedGroupToId[ID_TO_GROUP[id]] = id;
@@ -493,7 +492,7 @@ tooltip_script = f"""
     // 2. Below equipped item names on the main Gear page (never on center paperdoll icons)
     const processedSlots = new Set();
     document.querySelectorAll('a[href*="item="]').forEach(a => {{
-      if (a.closest('[class*="modal"], [class*="dialog"], [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
+      if (a.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
       const slotEl = findSlotContainer(a);
       if (!slotEl || processedSlots.has(slotEl)) return;
       processedSlots.add(slotEl);
@@ -535,7 +534,7 @@ tooltip_script = f"""
         let tries = 0;
         const poll = setInterval(() => {{
           tries++;
-          if (getOpenList()) {{
+          if (getActiveModal()) {{
             clearInterval(poll);
             equipVariantInOpenModal(cid, itemName, true);
           }} else if (tries > 30) {{
