@@ -65,9 +65,9 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "https://zamimg.com" + "/images/wow/icons/large/" + icon_name + ".jpg"
+    return "https://" + "zamimg.com" + icon_name + ".jpg"
 
-def inject_proto_glyphs():
+def inject_proto_and_ui_glyphs():
     for root, _, files in os.walk("proto"):
         for fn in files:
             if fn.endswith(".proto"):
@@ -86,6 +86,8 @@ def inject_proto_glyphs():
                     open(p, "w").write(txt)
                     os.utime(p, None)
 
+    subprocess.run(["make", "proto"], check=True)
+
     for root, _, files in os.walk("ui"):
         for fn in files:
             if fn.endswith(".ts"):
@@ -93,7 +95,6 @@ def inject_proto_glyphs():
                 txt = open(p, errors="ignore").read()
                 orig = txt
                 for g in CUSTOM_GLYPHS:
-                    # Update generated TS proto enum if present
                     if f"export enum {g['enum']}" in txt and g["name"] not in txt:
                         txt = re.sub(
                             r"(export\s+enum\s+" + re.escape(g["enum"]) + r"\s*\{)",
@@ -101,7 +102,6 @@ def inject_proto_glyphs():
                             txt,
                             count=1,
                         )
-                    # Update UI glyph picker metadata map
                     key_old = f"[{g['enum']}.{g['clone_from']}]"
                     key_new = f"[{g['enum']}.{g['name']}]"
                     if key_old in txt and key_new not in txt:
@@ -123,7 +123,7 @@ def inject_proto_glyphs():
                     open(p, "w").write(txt)
 
 if mode == "pre_proto":
-    inject_proto_glyphs()
+    # Defer glyph injection until after `make items` so gen_db does not fail looking up custom IDs
     sys.exit(0)
 
 if mode == "pre_items":
@@ -140,8 +140,7 @@ if mode == "pre_items":
     sys.exit(0)
 
 if mode == "write_enum_dumper":
-    inject_proto_glyphs()
-    subprocess.run(["make", "proto"], check=False)
+    inject_proto_and_ui_glyphs()
     mod = get_mod_path()
     code = (
         'package main\nimport (\n\t"encoding/json"\n\t"os"\n\t"' + mod + '/sim/core/proto"\n)\n'
