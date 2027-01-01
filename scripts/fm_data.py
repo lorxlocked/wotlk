@@ -2,7 +2,6 @@ import os
 import re
 import json
 import sys
-import time
 import subprocess
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "pre_build"
@@ -73,8 +72,32 @@ def norm_name(s):
 def glyph_icon_url(icon_name):
     return "https://zamimg.com" + "/images/wow/icons/large/" + icon_name + ".jpg"
 
-def patch_ts_glyphs():
-    future_ts = time.time() + 15
+def inject_proto_and_ui_glyphs():
+    # 1. Insert each custom glyph line directly after its `clone_from` line in proto/*.proto
+    for root, _, files in os.walk("proto"):
+        for fn in files:
+            if fn.endswith(".proto"):
+                p = os.path.join(root, fn)
+                lines = open(p).read().splitlines()
+                out_lines = []
+                changed = False
+                full_txt = "\n".join(lines)
+                for ln in lines:
+                    out_lines.append(ln)
+                    for g in CUSTOM_GLYPHS:
+                        if g["name"] not in full_txt and re.match(r"^\s*" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*;", ln):
+                            indent = re.match(r"^(\s*)", ln).group(1)
+                            out_lines.append(f"{indent}{g['name']} = {g['id']};")
+                            changed = True
+                if changed:
+                    open(p, "w").write("\n".join(out_lines) + "\n")
+                    os.utime(p, None)
+                    print(f"Injected custom glyphs into {p}")
+
+    # 2. Recompile both Go and TS protos from the updated .proto files
+    subprocess.run(["make", "proto"], check=True)
+
+    # 3. Also ensure TS enum / const definitions and UI talent glyph maps have the entries
     for root, _, files in os.walk("ui"):
         for fn in files:
             if fn.endswith(".ts"):
@@ -82,23 +105,17 @@ def patch_ts_glyphs():
                 txt = open(p, errors="ignore").read()
                 orig = txt
                 for g in CUSTOM_GLYPHS:
-                    if g["name"] not in txt:
-                        # 1) Standard TS enum: `export enum WarriorMajorGlyph { ... }`
-                        if re.search(r"\benum\s+" + re.escape(g["enum"]) + r"\b", txt):
-                            txt = re.sub(
-                                r"((?:export\s+(?:const\s+)?)?enum\s+" + re.escape(g["enum"]) + r"\s*\{[^}]*?)(\})",
-                                r"\1    " + f"{g['name']} = {g['id']},\n" + r"\2",
-                                txt,
-                                flags=re.S,
-                            )
-                        # 2) Const object enum (protobuf-ts / ts-proto): `export const WarriorMajorGlyph = { ... }`
-                        elif re.search(r"\bconst\s+" + re.escape(g["enum"]) + r"\b[^=]*=\s*\{", txt):
-                            txt = re.sub(
-                                r"((?:export\s+)?const\s+" + re.escape(g["enum"]) + r"\b[^=]*=\s*\{[^}]*?)(\})",
-                                r"\1    " + f"{g['name']}: {g['id']},\n" + r"\2",
-                                txt,
-                                flags=re.S,
-                            )
+                    if g["clone_from"] in txt and g["name"] not in txt:
+                        new_lines = []
+                        for ln in txt.splitlines():
+                            new_lines.append(ln)
+                            m_eq = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*,", ln)
+                            m_col = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*:\s*\d+\s*,", ln)
+                            if m_eq:
+                                new_lines.append(f"{m_eq.group(1)}{g['name']} = {g['id']},")
+                            elif m_col:
+                                new_lines.append(f"{m_col.group(1)}{g['name']}: {g['id']},")
+                        txt = "\n".join(new_lines) + ("\n" if orig.endswith("\n") else "")
 
                     key_old = f"[{g['enum']}.{g['clone_from']}]"
                     key_new = f"[{g['enum']}.{g['name']}]"
@@ -119,28 +136,7 @@ def patch_ts_glyphs():
                         txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
                 if txt != orig:
                     open(p, "w").write(txt)
-                    os.utime(p, (future_ts, future_ts))
-
-def inject_proto_and_ui_glyphs():
-    for root, _, files in os.walk("proto"):
-        for fn in files:
-            if fn.endswith(".proto"):
-                p = os.path.join(root, fn)
-                txt = open(p).read()
-                orig = txt
-                for g in CUSTOM_GLYPHS:
-                    if g["enum"] in txt and g["name"] not in txt:
-                        txt = re.sub(
-                            r"(enum\s+" + re.escape(g["enum"]) + r"\s*\{[^}]*?)(\})",
-                            r"\1\t" + f"{g['name']} = {g['id']};\n" + r"\2",
-                            txt,
-                            flags=re.S,
-                        )
-                if txt != orig:
-                    open(p, "w").write(txt)
-
-    subprocess.run(["make", "proto"], check=True)
-    patch_ts_glyphs()
+                    print(f"Updated TS glyph definitions in {p}")
 
 if mode == "pre_proto":
     sys.exit(0)
@@ -171,8 +167,6 @@ if mode == "write_enum_dumper":
     )
     open("dump_enums.go", "w").write(code)
     sys.exit(0)
-
-patch_ts_glyphs()
 
 # 1. Shadow Priest: Glyph of Quick Pain (SW:P periodic ticks scale with Spell Haste)
 swp = "sim/priest/shadow_word_pain.go"
