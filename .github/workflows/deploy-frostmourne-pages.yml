@@ -42,6 +42,7 @@ jobs:
       - name: Install Dependencies & Generate Base Database
         run: |
           npm ci || npm install
+          python3 scripts/fm_data.py pre_proto
           make proto
           python3 scripts/fm_data.py pre_items
           make items
