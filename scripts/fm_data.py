@@ -70,10 +70,10 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "https://zamimg.com" + "/images/wow/icons/large/" + icon_name + ".jpg"
+    return "https://zamimg.com" + icon_name + ".jpg"
 
 def inject_proto_and_ui_glyphs():
-    # 1. Insert each custom glyph line directly after its `clone_from` line in proto/*.proto
+    # 1. Insert each custom glyph directly after its `clone_from` line in proto/*.proto (allowing trailing comments)
     for root, _, files in os.walk("proto"):
         for fn in files:
             if fn.endswith(".proto"):
@@ -85,18 +85,19 @@ def inject_proto_and_ui_glyphs():
                 for ln in lines:
                     out_lines.append(ln)
                     for g in CUSTOM_GLYPHS:
-                        if g["name"] not in full_txt and re.match(r"^\s*" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*;", ln):
+                        if g["name"] not in full_txt and re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*;", ln):
                             indent = re.match(r"^(\s*)", ln).group(1)
                             out_lines.append(f"{indent}{g['name']} = {g['id']};")
                             changed = True
                 if changed:
                     open(p, "w").write("\n".join(out_lines) + "\n")
                     os.utime(p, None)
+                    print(f"Injected custom glyphs into {p}")
 
-    # 2. Recompile Go and TS protos
+    # 2. Recompile Go and TS protos from the updated .proto files
     subprocess.run(["make", "proto"], check=True)
 
-    # 3. Insert into TS `export enum <EnumName> {` directly after `{` and clone UI talent glyph metadata
+    # 3. Clone UI talent glyph metadata entries in ui/core/talents/*.ts
     for root, _, files in os.walk("ui"):
         for fn in files:
             if fn.endswith(".ts"):
@@ -104,12 +105,18 @@ def inject_proto_and_ui_glyphs():
                 txt = open(p, errors="ignore").read()
                 orig = txt
                 for g in CUSTOM_GLYPHS:
-                    if g["name"] not in txt:
-                        txt = re.sub(
-                            r"((?:export\s+(?:const\s+)?)?enum\s+" + re.escape(g["enum"]) + r"\s*\{)",
-                            r"\1\n    " + f"{g['name']} = {g['id']},",
-                            txt,
-                        )
+                    if g["clone_from"] in txt and g["name"] not in txt:
+                        new_lines = []
+                        for ln in txt.splitlines():
+                            new_lines.append(ln)
+                            m_eq = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*,", ln)
+                            m_col = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*:\s*\d+\s*,", ln)
+                            if m_eq:
+                                new_lines.append(f"{m_eq.group(1)}{g['name']} = {g['id']},")
+                            elif m_col:
+                                new_lines.append(f"{m_col.group(1)}{g['name']}: {g['id']},")
+                        txt = "\n".join(new_lines) + ("\n" if orig.endswith("\n") else "")
+
                     key_old = f"[{g['enum']}.{g['clone_from']}]"
                     key_new = f"[{g['enum']}.{g['name']}]"
                     if key_old in txt and key_new not in txt:
@@ -129,6 +136,7 @@ def inject_proto_and_ui_glyphs():
                         txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
                 if txt != orig:
                     open(p, "w").write(txt)
+                    print(f"Updated TS glyph definitions in {p}")
 
 if mode == "pre_proto":
     sys.exit(0)
