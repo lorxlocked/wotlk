@@ -2,12 +2,12 @@ import os
 import re
 import json
 import sys
+import subprocess
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "pre_build"
 
 CUSTOM_GLYPHS = [
     {
-        "proto": "proto/priest.proto",
         "enum": "PriestMajorGlyph",
         "name": "GlyphOfQuickPain",
         "id": 900001,
@@ -17,7 +17,6 @@ CUSTOM_GLYPHS = [
         "clone_from": "GlyphOfShadowWordPain",
     },
     {
-        "proto": "proto/warrior.proto",
         "enum": "WarriorMajorGlyph",
         "name": "GlyphOfShatteringThrow",
         "id": 900002,
@@ -27,7 +26,6 @@ CUSTOM_GLYPHS = [
         "clone_from": "GlyphOfVictoryRush",
     },
     {
-        "proto": "proto/paladin.proto",
         "enum": "PaladinMajorGlyph",
         "name": "GlyphOfReckoning",
         "id": 900003,
@@ -37,7 +35,6 @@ CUSTOM_GLYPHS = [
         "clone_from": "GlyphOfTurnEvil",
     },
     {
-        "proto": "proto/deathknight.proto",
         "enum": "DeathknightMinorGlyph",
         "name": "GlyphOfArmyOfTheDead",
         "id": 900004,
@@ -47,7 +44,6 @@ CUSTOM_GLYPHS = [
         "clone_from": "GlyphOfCorpseExplosion",
     },
     {
-        "proto": "proto/druid.proto",
         "enum": "DruidMinorGlyph",
         "name": "GlyphOfTheStars",
         "id": 900005,
@@ -68,16 +64,27 @@ def get_mod_path():
 def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
-if mode == "pre_proto":
-    for g in CUSTOM_GLYPHS:
-        p = g["proto"]
-        if os.path.exists(p):
-            txt = open(p).read()
-            if g["name"] not in txt:
-                pat = r"(enum\s+" + g["enum"] + r"\s*\{[^}]*?)(\n\})"
-                ins = f"\n\t{g['name']} = {g['id']};"
-                txt = re.sub(pat, r"\1" + ins + r"\2", txt, count=1, flags=re.S)
-                open(p, "w").write(txt)
+def glyph_icon_url(icon_name):
+    return "https://zamimg.com" + "/images/wow/icons/large/" + icon_name + ".jpg"
+
+def inject_proto_glyphs():
+    for root, _, files in os.walk("proto"):
+        for fn in files:
+            if fn.endswith(".proto"):
+                p = os.path.join(root, fn)
+                txt = open(p).read()
+                orig = txt
+                for g in CUSTOM_GLYPHS:
+                    if f"enum {g['enum']}" in txt and g["name"] not in txt:
+                        txt = re.sub(
+                            r"(enum\s+" + re.escape(g["enum"]) + r"\s*\{)",
+                            r"\1\n\t" + f"{g['name']} = {g['id']};",
+                            txt,
+                            count=1,
+                        )
+                if txt != orig:
+                    open(p, "w").write(txt)
+                    os.utime(p, None)
 
     for root, _, files in os.walk("ui"):
         for fn in files:
@@ -86,6 +93,15 @@ if mode == "pre_proto":
                 txt = open(p, errors="ignore").read()
                 orig = txt
                 for g in CUSTOM_GLYPHS:
+                    # Update generated TS proto enum if present
+                    if f"export enum {g['enum']}" in txt and g["name"] not in txt:
+                        txt = re.sub(
+                            r"(export\s+enum\s+" + re.escape(g["enum"]) + r"\s*\{)",
+                            r"\1\n    " + f"{g['name']} = {g['id']},",
+                            txt,
+                            count=1,
+                        )
+                    # Update UI glyph picker metadata map
                     key_old = f"[{g['enum']}.{g['clone_from']}]"
                     key_new = f"[{g['enum']}.{g['name']}]"
                     if key_old in txt and key_new not in txt:
@@ -93,7 +109,7 @@ if mode == "pre_proto":
                             f"\n\t{key_new}: {{\n"
                             f"\t\tname: {json.dumps(g['label'])},\n"
                             f"\t\tdescription: {json.dumps(g['desc'])},\n"
-                            f"\t\ticonUrl: 'https://zamimg.com{g['icon']}.jpg',\n"
+                            f"\t\ticonUrl: '{glyph_icon_url(g['icon'])}',\n"
                             f"\t}},"
                         )
                         txt = re.sub(
@@ -105,6 +121,9 @@ if mode == "pre_proto":
                         )
                 if txt != orig:
                     open(p, "w").write(txt)
+
+if mode == "pre_proto":
+    inject_proto_glyphs()
     sys.exit(0)
 
 if mode == "pre_items":
@@ -121,6 +140,8 @@ if mode == "pre_items":
     sys.exit(0)
 
 if mode == "write_enum_dumper":
+    inject_proto_glyphs()
+    subprocess.run(["make", "proto"], check=False)
     mod = get_mod_path()
     code = (
         'package main\nimport (\n\t"encoding/json"\n\t"os"\n\t"' + mod + '/sim/core/proto"\n)\n'
@@ -353,7 +374,7 @@ if "glyphs" in db and isinstance(db["glyphs"], list):
     for g in CUSTOM_GLYPHS:
         gl_entry = {"id": g["id"], "name": g["label"], "description": g["desc"]}
         if "iconUrl" in sample_gl:
-            gl_entry["iconUrl"] = f"https://zamimg.com{g['icon']}.jpg"
+            gl_entry["iconUrl"] = glyph_icon_url(g["icon"])
         else:
             gl_entry["icon"] = g["icon"]
         db["glyphs"].append(gl_entry)
