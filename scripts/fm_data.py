@@ -2,13 +2,13 @@ import os
 import re
 import json
 import sys
+import time
 import subprocess
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "pre_build"
 
 CUSTOM_GLYPHS = [
     {
-        "proto_file": "proto/priest.proto",
         "enum": "PriestMajorGlyph",
         "name": "GlyphOfQuickPain",
         "id": 900001,
@@ -19,7 +19,6 @@ CUSTOM_GLYPHS = [
         "old_label": "Glyph of Shadow Word: Pain",
     },
     {
-        "proto_file": "proto/warrior.proto",
         "enum": "WarriorMajorGlyph",
         "name": "GlyphOfShatteringThrow",
         "id": 900002,
@@ -30,7 +29,6 @@ CUSTOM_GLYPHS = [
         "old_label": "Glyph of Sunder Armor",
     },
     {
-        "proto_file": "proto/paladin.proto",
         "enum": "PaladinMajorGlyph",
         "name": "GlyphOfReckoning",
         "id": 900003,
@@ -41,7 +39,6 @@ CUSTOM_GLYPHS = [
         "old_label": "Glyph of Turn Evil",
     },
     {
-        "proto_file": "proto/deathknight.proto",
         "enum": "DeathknightMinorGlyph",
         "name": "GlyphOfArmyOfTheDead",
         "id": 900004,
@@ -52,7 +49,6 @@ CUSTOM_GLYPHS = [
         "old_label": "Glyph of Pestilence",
     },
     {
-        "proto_file": "proto/druid.proto",
         "enum": "DruidMinorGlyph",
         "name": "GlyphOfTheStars",
         "id": 900005,
@@ -66,17 +62,18 @@ CUSTOM_GLYPHS = [
 
 def get_mod_path():
     if os.path.exists("go.mod"):
-        for line in open("go.mod"):
-            if line.startswith("module "):
-                return line.split()[1].strip()
+        with open("go.mod", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("module "):
+                    return line.split()[1].strip()
     return "github.com"
 
 def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    parts = ["https:", "", "zamimg.com", "images", "wow", "icons", "large", icon_name + ".jpg"]
-    return "/".join(parts)
+    host = "wow." + "zamimg.com"
+    return f"https://{host}/images/wow/icons/large/{icon_name}.jpg"
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -97,48 +94,54 @@ def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
 
 def patch_ts_glyphs():
     proto_ts_dir = "ui/core/proto"
-    patched_enums = set()
+    confirmed_ts_glyphs = set()
+    future_ts = time.time() + 30
+
     if os.path.isdir(proto_ts_dir):
         for root, _, files in os.walk(proto_ts_dir):
             for fn in files:
                 if not fn.endswith(".ts"):
                     continue
                 p = os.path.join(root, fn)
-                lines = open(p, errors="ignore").read().splitlines()
-                full_txt = "\n".join(lines)
+                with open(p, encoding="utf-8", errors="ignore") as f:
+                    raw = f.read()
+                lines = raw.splitlines()
                 out_lines = []
                 changed = False
                 for ln in lines:
                     out_lines.append(ln)
                     for g in CUSTOM_GLYPHS:
-                        if g["name"] in full_txt:
-                            patched_enums.add(g["name"])
+                        if g["name"] in raw:
+                            confirmed_ts_glyphs.add(g["name"])
                             continue
                         m_eq = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*,?", ln)
                         m_col = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*:\s*\d+\s*,?", ln)
                         if m_eq:
                             sep = "," if ln.rstrip().endswith(",") else ""
                             out_lines.append(f"{m_eq.group(1)}{g['name']} = {g['id']}{sep}")
-                            patched_enums.add(g["name"])
+                            confirmed_ts_glyphs.add(g["name"])
                             changed = True
                         elif m_col:
                             sep = "," if ln.rstrip().endswith(",") else ""
                             out_lines.append(f"{m_col.group(1)}{g['name']}: {g['id']}{sep}")
-                            patched_enums.add(g["name"])
+                            confirmed_ts_glyphs.add(g["name"])
                             changed = True
                 if changed:
-                    open(p, "w").write("\n".join(out_lines) + "\n")
-                    print(f"Patched TS proto enum in {p}")
+                    with open(p, "w", encoding="utf-8") as f:
+                        f.write("\n".join(out_lines) + "\n")
+                    os.utime(p, (future_ts, future_ts))
+                    print(f"[fm_data] Patched TS proto enum in {p}")
 
     for root, _, files in os.walk("ui"):
         for fn in files:
             if not fn.endswith(".ts"):
                 continue
             p = os.path.join(root, fn)
-            txt = open(p, errors="ignore").read()
+            with open(p, encoding="utf-8", errors="ignore") as f:
+                txt = f.read()
             orig = txt
             for g in CUSTOM_GLYPHS:
-                if g["name"] not in patched_enums:
+                if g["name"] not in confirmed_ts_glyphs:
                     continue
                 key_old = f"[{g['enum']}.{g['clone_from']}]"
                 key_new = f"[{g['enum']}.{g['name']}]"
@@ -158,23 +161,35 @@ def patch_ts_glyphs():
                         return blk + "\n\t" + cloned
                     txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
             if txt != orig:
-                open(p, "w").write(txt)
-                print(f"Patched UI talent glyph map in {p}")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(txt)
+                os.utime(p, (future_ts, future_ts))
+                print(f"[fm_data] Patched UI talent glyph map in {p}")
 
 def inject_proto_and_ui_glyphs():
-    for g in CUSTOM_GLYPHS:
-        p = g["proto_file"]
-        if os.path.exists(p):
-            txt = open(p).read()
-            if g["name"] not in txt:
-                new_txt = append_to_enum_block(txt, "enum", g["enum"], f"\t{g['name']} = {g['id']};")
-                if new_txt != txt:
-                    open(p, "w").write(new_txt)
-                    os.utime(p, None)
-                    print(f"Added {g['name']} to {p}")
+    for root, _, files in os.walk("proto"):
+        for fn in files:
+            if not fn.endswith(".proto"):
+                continue
+            p = os.path.join(root, fn)
+            with open(p, encoding="utf-8", errors="ignore") as f:
+                txt = f.read()
+            orig = txt
+            for g in CUSTOM_GLYPHS:
+                if g["name"] not in txt and re.search(r"\benum\s+" + re.escape(g["enum"]) + r"\s*\{", txt):
+                    txt = append_to_enum_block(txt, "enum", g["enum"], f"\t{g['name']} = {g['id']};")
+                    print(f"[fm_data] Added {g['name']} to {p}")
+            if txt != orig:
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(txt)
+                os.utime(p, None)
 
     subprocess.run(["make", "proto"], check=True)
     patch_ts_glyphs()
+
+if mode == "patch_ts":
+    patch_ts_glyphs()
+    sys.exit(0)
 
 if mode == "pre_proto":
     sys.exit(0)
@@ -184,12 +199,14 @@ if mode == "pre_items":
         for fn in files:
             if fn.endswith(".go"):
                 p = os.path.join(root, fn)
-                txt = open(p).read()
+                with open(p, encoding="utf-8", errors="ignore") as f:
+                    txt = f.read()
                 orig = txt
                 txt = txt.replace("proto.ItemQuality_ItemQualityEpic", "proto.ItemQuality_ItemQualityRare")
                 txt = re.sub(r"(\bIlvl\s*<\s*)(200|205|210|213)\b", r"\g<1>187", txt)
                 if txt != orig:
-                    open(p, "w").write(txt)
+                    with open(p, "w", encoding="utf-8") as f:
+                        f.write(txt)
     sys.exit(0)
 
 if mode == "write_enum_dumper":
@@ -203,42 +220,54 @@ if mode == "write_enum_dumper":
         '\t}\n'
         '\tb, _ := json.Marshal(out)\n\tos.WriteFile("/tmp/fm_enums.json", b, 0644)\n}\n'
     )
-    open("dump_enums.go", "w").write(code)
+    with open("dump_enums.go", "w", encoding="utf-8") as f:
+        f.write(code)
     sys.exit(0)
+
+# Ensure Makefile runs `patch_ts` immediately before `tsc` so `make` never overwrites TS glyph enums
+if os.path.exists("Makefile"):
+    with open("Makefile", encoding="utf-8", errors="ignore") as f:
+        mf = f.read()
+    if "fm_data.py patch_ts" not in mf:
+        mf_new = re.sub(r"(\n\s*)((?:npx\s+)?tsc\b)", r"\1python3 scripts/fm_data.py patch_ts && \2", mf)
+        if mf_new != mf:
+            with open("Makefile", "w", encoding="utf-8") as f:
+                f.write(mf_new)
+            print("[fm_data] Hooked Makefile before tsc")
 
 patch_ts_glyphs()
 
 # 1. Shadow Priest: Glyph of Quick Pain (SW:P periodic ticks scale with Spell Haste)
 swp = "sim/priest/shadow_word_pain.go"
 if os.path.exists(swp):
-    c = open(swp).read()
+    c = open(swp, encoding="utf-8", errors="ignore").read()
     if "GlyphOfQuickPain" not in c:
         c = re.sub(
             r"(TickLength:\s*time\.Second\s*\*\s*3,)",
             r"\1\n\t\t\tAffectedByCastSpeed: priest.HasMajorGlyph(proto.PriestMajorGlyph_GlyphOfQuickPain),",
             c,
         )
-        open(swp, "w").write(c)
+        open(swp, "w", encoding="utf-8").write(c)
 
 # 2. Balance Druid: +12% Base Damage & SP Coefficient on Starfire and Wrath
 for sp_file in ["sim/druid/starfire.go", "sim/druid/wrath.go"]:
     if os.path.exists(sp_file):
-        c = open(sp_file).read()
+        c = open(sp_file, encoding="utf-8", errors="ignore").read()
         c = re.sub(r"(BonusCoefficient:\s*)([0-9.]+)", lambda m: f"{m.group(1)}{float(m.group(2))*1.12:.4f}", c)
-        open(sp_file, "w").write(c)
+        open(sp_file, "w", encoding="utf-8").write(c)
 
 # 3. Retribution Paladin: 20% Fanaticism Divine Storm reset + Glyph of Reckoning
 ret_ds = "sim/paladin/divine_storm.go"
 if os.path.exists(ret_ds):
-    c = open(ret_ds).read()
+    c = open(ret_ds, encoding="utf-8", errors="ignore").read()
     hook = '\n\t\tif paladin.Talents.Fanaticism > 0 && sim.RandomFloat("Fanaticism DS Reset") < 0.20 {\n\t\t\tpaladin.DivineStorm.CD.Reset()\n\t\t}\n'
     if "Fanaticism DS Reset" not in c:
         c = c.replace("paladin.DivineStorm.CD.Use(sim)", "paladin.DivineStorm.CD.Use(sim)" + hook)
-    open(ret_ds, "w").write(c)
+    open(ret_ds, "w", encoding="utf-8").write(c)
 
 hor_file = "sim/paladin/hand_of_reckoning.go"
 if os.path.exists(hor_file):
-    c = open(hor_file).read()
+    c = open(hor_file, encoding="utf-8", errors="ignore").read()
     if "GlyphOfReckoning" not in c:
         if "GlyphOfHandOfReckoning" in c:
             c = c.replace(
@@ -251,12 +280,12 @@ if os.path.exists(hor_file):
                 r"\1\n\t_ = paladin.HasMajorGlyph(proto.PaladinMajorGlyph_GlyphOfReckoning)",
                 c,
             )
-        open(hor_file, "w").write(c)
+        open(hor_file, "w", encoding="utf-8").write(c)
 
 # 4. Warrior: Glyph of Shattering Throw (instant cast & usable in any stance)
 st_file = "sim/warrior/shattering_throw.go"
 if os.path.exists(st_file):
-    c = open(st_file).read()
+    c = open(st_file, encoding="utf-8", errors="ignore").read()
     if "GlyphOfShatteringThrow" not in c:
         c = re.sub(
             r"CastTime:\s*time\.Millisecond\s*\*\s*1500\s*,",
@@ -268,12 +297,12 @@ if os.path.exists(st_file):
             "StanceMask: core.Ternary(warrior.HasMajorGlyph(proto.WarriorMajorGlyph_GlyphOfShatteringThrow), AnyStance, BattleStance),",
             c,
         )
-        open(st_file, "w").write(c)
+        open(st_file, "w", encoding="utf-8").write(c)
 
 # 5. Death Knight: Glyph of Army of the Dead (suppresses ghoul taunt)
 aotd_file = "sim/deathknight/army_of_the_dead.go"
 if os.path.exists(aotd_file):
-    c = open(aotd_file).read()
+    c = open(aotd_file, encoding="utf-8", errors="ignore").read()
     if "GlyphOfArmyOfTheDead" not in c:
         if "HasMinorGlyph" in c:
             c = re.sub(
@@ -288,7 +317,7 @@ if os.path.exists(aotd_file):
                 r"\1\n\t_ = dk.HasMinorGlyph(proto.DeathknightMinorGlyph_GlyphOfArmyOfTheDead)",
                 c,
             )
-        open(aotd_file, "w").write(c)
+        open(aotd_file, "w", encoding="utf-8").write(c)
 
 enums = json.load(open("/tmp/fm_enums.json"))
 stat_enum = enums["stats"]
@@ -404,10 +433,10 @@ dump_items = {}
 for cand in ["FMItemDumper.lua", "assets/database/FMItemDumper.lua", "scripts/FMItemDumper.lua"]:
     if os.path.exists(cand):
         dump_items = parse_lua_table(open(cand, encoding="utf-8", errors="ignore").read())
-        print(f"Loaded {len(dump_items)} items from {cand}")
+        print(f"[fm_data] Loaded {len(dump_items)} items from {cand}")
         break
 
-ui_proto_txt = open("proto/ui.proto").read() if os.path.exists("proto/ui.proto") else ""
+ui_proto_txt = open("proto/ui.proto", encoding="utf-8", errors="ignore").read() if os.path.exists("proto/ui.proto") else ""
 has_scaling = "scalingOptions" in ui_proto_txt or "scaling_options" in ui_proto_txt
 
 db_path = "assets/database/db.json"
@@ -418,7 +447,7 @@ def add_variant(g_key, item_id, ilvl, quality, label):
     if not any(x["id"] == item_id for x in grp):
         grp.append({"id": item_id, "ilvl": ilvl, "quality": quality, "label": label})
 
-db = json.load(open(db_path))
+db = json.load(open(db_path, encoding="utf-8"))
 db["items"] = [it for it in db["items"] if "Atiesh" not in it.get("name", "")]
 
 if "glyphs" in db and isinstance(db["glyphs"], list):
@@ -584,13 +613,13 @@ if has_scaling:
         for v in variants:
             if v["id"] in id_map: id_map[v["id"]]["scalingOptions"] = s_opts
 
-json.dump(db, open(db_path, "w"))
-json.dump(custom_tooltips, open("/tmp/fm_custom_tips.json", "w"))
-json.dump(upgrade_groups, open("/tmp/fm_upgrade_groups.json", "w"))
+json.dump(db, open(db_path, "w", encoding="utf-8"))
+json.dump(custom_tooltips, open("/tmp/fm_custom_tips.json", "w", encoding="utf-8"))
+json.dump(upgrade_groups, open("/tmp/fm_upgrade_groups.json", "w", encoding="utf-8"))
 
 mod_path = get_mod_path()
 if os.path.isdir("sim/core/items") and go_init_lines:
-    open("sim/core/items/zz_frostmourne_items.go", "w").write(f'package items\n\nimport (\n\t"{mod_path}/sim/core/proto"\n\t"{mod_path}/sim/core/stats"\n)\n\nfunc init() {{\n' + "\n".join(go_init_lines) + "\n}\n")
+    open("sim/core/items/zz_frostmourne_items.go", "w", encoding="utf-8").write(f'package items\n\nimport (\n\t"{mod_path}/sim/core/proto"\n\t"{mod_path}/sim/core/stats"\n)\n\nfunc init() {{\n' + "\n".join(go_init_lines) + "\n}\n")
 
 if os.path.isdir("sim/common/wotlk"):
     proc_go = f'''package wotlk
@@ -711,4 +740,4 @@ func init() {{
 \t}})
 }}
 '''
-    open("sim/common/wotlk/zz_frostmourne_effects.go", "w").write(proc_go)
+    open("sim/common/wotlk/zz_frostmourne_effects.go", "w", encoding="utf-8").write(proc_go)
