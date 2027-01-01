@@ -75,7 +75,8 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "https://zamimg.com" + "/images/wow/icons/large/" + icon_name + ".jpg"
+    parts = ["https:", "", "zamimg.com", "images", "wow", "icons", "large", icon_name + ".jpg"]
+    return "/".join(parts)
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -95,46 +96,70 @@ def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     return txt
 
 def patch_ts_glyphs():
+    proto_ts_dir = "ui/core/proto"
+    patched_enums = set()
+    if os.path.isdir(proto_ts_dir):
+        for root, _, files in os.walk(proto_ts_dir):
+            for fn in files:
+                if not fn.endswith(".ts"):
+                    continue
+                p = os.path.join(root, fn)
+                lines = open(p, errors="ignore").read().splitlines()
+                full_txt = "\n".join(lines)
+                out_lines = []
+                changed = False
+                for ln in lines:
+                    out_lines.append(ln)
+                    for g in CUSTOM_GLYPHS:
+                        if g["name"] in full_txt:
+                            patched_enums.add(g["name"])
+                            continue
+                        m_eq = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*=\s*\d+\s*,?", ln)
+                        m_col = re.match(r"^(\s*)" + re.escape(g["clone_from"]) + r"\s*:\s*\d+\s*,?", ln)
+                        if m_eq:
+                            sep = "," if ln.rstrip().endswith(",") else ""
+                            out_lines.append(f"{m_eq.group(1)}{g['name']} = {g['id']}{sep}")
+                            patched_enums.add(g["name"])
+                            changed = True
+                        elif m_col:
+                            sep = "," if ln.rstrip().endswith(",") else ""
+                            out_lines.append(f"{m_col.group(1)}{g['name']}: {g['id']}{sep}")
+                            patched_enums.add(g["name"])
+                            changed = True
+                if changed:
+                    open(p, "w").write("\n".join(out_lines) + "\n")
+                    print(f"Patched TS proto enum in {p}")
+
     for root, _, files in os.walk("ui"):
         for fn in files:
-            if fn.endswith(".ts"):
-                p = os.path.join(root, fn)
-                txt = open(p, errors="ignore").read()
-                orig = txt
-                for g in CUSTOM_GLYPHS:
-                    if g["name"] not in txt:
-                        # Match `export enum WarriorMajorGlyph {` OR `export const enum WarriorMajorGlyph {`
-                        if re.search(r"\benum\s+" + re.escape(g["enum"]) + r"\s*\{", txt):
-                            txt = append_to_enum_block(txt, "enum", g["enum"], f"    {g['name']} = {g['id']},")
-                        # Also match `export const WarriorMajorGlyph = {` object-style enums
-                        elif re.search(r"\bconst\s+" + re.escape(g["enum"]) + r"\b[^=]*=\s*\{", txt):
-                            txt = re.sub(
-                                r"((?:export\s+)?const\s+" + re.escape(g["enum"]) + r"\b[^=]*=\s*\{)",
-                                r"\1\n    " + f"{g['name']}: {g['id']},",
-                                txt,
-                                count=1,
-                            )
-
-                    key_old = f"[{g['enum']}.{g['clone_from']}]"
-                    key_new = f"[{g['enum']}.{g['name']}]"
-                    if key_old in txt and key_new not in txt:
-                        pat = r"(\[" + re.escape(g["enum"]) + r"\." + re.escape(g["clone_from"]) + r"\]\s*:\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\},)"
-                        def clone_entry(m):
-                            blk = m.group(1)
-                            cloned = blk.replace(key_old, key_new)
-                            cloned = cloned.replace(g["old_label"], g["label"])
-                            cloned = re.sub(
-                                r"(description\s*:\s*)(['\"`]).*?\2",
-                                lambda dm: dm.group(1) + json.dumps(g["desc"]),
-                                cloned,
-                                count=1,
-                                flags=re.S,
-                            )
-                            return blk + "\n\t" + cloned
-                        txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
-                if txt != orig:
-                    open(p, "w").write(txt)
-                    print(f"Patched TS glyphs in {p}")
+            if not fn.endswith(".ts"):
+                continue
+            p = os.path.join(root, fn)
+            txt = open(p, errors="ignore").read()
+            orig = txt
+            for g in CUSTOM_GLYPHS:
+                if g["name"] not in patched_enums:
+                    continue
+                key_old = f"[{g['enum']}.{g['clone_from']}]"
+                key_new = f"[{g['enum']}.{g['name']}]"
+                if key_old in txt and key_new not in txt:
+                    pat = r"(\[" + re.escape(g["enum"]) + r"\." + re.escape(g["clone_from"]) + r"\]\s*:\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\},)"
+                    def clone_entry(m):
+                        blk = m.group(1)
+                        cloned = blk.replace(key_old, key_new)
+                        cloned = cloned.replace(g["old_label"], g["label"])
+                        cloned = re.sub(
+                            r"(description\s*:\s*)(['\"`]).*?\2",
+                            lambda dm: dm.group(1) + json.dumps(g["desc"]),
+                            cloned,
+                            count=1,
+                            flags=re.S,
+                        )
+                        return blk + "\n\t" + cloned
+                    txt = re.sub(pat, clone_entry, txt, count=1, flags=re.S)
+            if txt != orig:
+                open(p, "w").write(txt)
+                print(f"Patched UI talent glyph map in {p}")
 
 def inject_proto_and_ui_glyphs():
     for g in CUSTOM_GLYPHS:
@@ -173,7 +198,8 @@ if mode == "write_enum_dumper":
     code = (
         'package main\nimport (\n\t"encoding/json"\n\t"os"\n\t"' + mod + '/sim/core/proto"\n)\n'
         'func main() {\n\tout := map[string]interface{}{\n'
-        '\t\t"stats": proto.Stat_value,\n\t\t"statNames": proto.Stat_name,\n\t\t"gems": proto.GemColor_value,\n\t\t"gemNames": proto.GemColor_name,\n'
+        '\t\t"stats": proto.Stat_value,\n\t\t"statNames": proto.Stat_name,\n'
+        '\t\t"gems": proto.GemColor_value,\n\t\t"gemNames": proto.GemColor_name,\n'
         '\t}\n'
         '\tb, _ := json.Marshal(out)\n\tos.WriteFile("/tmp/fm_enums.json", b, 0644)\n}\n'
     )
