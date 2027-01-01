@@ -5,6 +5,59 @@ import sys
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "pre_build"
 
+CUSTOM_GLYPHS = [
+    {
+        "proto": "proto/priest.proto",
+        "enum": "PriestMajorGlyph",
+        "name": "GlyphOfQuickPain",
+        "id": 900001,
+        "label": "Glyph of Quick Pain",
+        "desc": "[Frostmourne] Your Shadow Word: Pain periodic damage ticks now scale with your Spell Haste.",
+        "icon": "spell_shadow_shadowwordpain",
+        "clone_from": "GlyphOfShadowWordPain",
+    },
+    {
+        "proto": "proto/warrior.proto",
+        "enum": "WarriorMajorGlyph",
+        "name": "GlyphOfShatteringThrow",
+        "id": 900002,
+        "label": "Glyph of Shattering Throw",
+        "desc": "[Frostmourne] Reduces the cast time of Shattering Throw to instant and allows it to be used in any stance.",
+        "icon": "ability_warrior_shatteringthrow",
+        "clone_from": "GlyphOfVictoryRush",
+    },
+    {
+        "proto": "proto/paladin.proto",
+        "enum": "PaladinMajorGlyph",
+        "name": "GlyphOfReckoning",
+        "id": 900003,
+        "label": "Glyph of Reckoning",
+        "desc": "[Frostmourne] Your Hand of Reckoning spell no longer taunts the target and can deal damage to targets immune to taunt.",
+        "icon": "spell_holy_unyieldingfaith",
+        "clone_from": "GlyphOfTurnEvil",
+    },
+    {
+        "proto": "proto/deathknight.proto",
+        "enum": "DeathknightMinorGlyph",
+        "name": "GlyphOfArmyOfTheDead",
+        "id": 900004,
+        "label": "Glyph of Army of the Dead",
+        "desc": "[Frostmourne] The ghouls summoned by your Army of the Dead no longer taunt their target.",
+        "icon": "spell_deathknight_armyofthedead",
+        "clone_from": "GlyphOfCorpseExplosion",
+    },
+    {
+        "proto": "proto/druid.proto",
+        "enum": "DruidMinorGlyph",
+        "name": "GlyphOfTheStars",
+        "id": 900005,
+        "label": "Glyph of the Stars",
+        "desc": "[Frostmourne] Your Moonkin Form appears as a celestial Astral Form instead of a Moonkin.",
+        "icon": "spell_nature_starfall",
+        "clone_from": "GlyphOfAquaticForm",
+    },
+]
+
 def get_mod_path():
     if os.path.exists("go.mod"):
         for line in open("go.mod"):
@@ -14,6 +67,45 @@ def get_mod_path():
 
 def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+if mode == "pre_proto":
+    for g in CUSTOM_GLYPHS:
+        p = g["proto"]
+        if os.path.exists(p):
+            txt = open(p).read()
+            if g["name"] not in txt:
+                pat = r"(enum\s+" + g["enum"] + r"\s*\{[^}]*?)(\n\})"
+                ins = f"\n\t{g['name']} = {g['id']};"
+                txt = re.sub(pat, r"\1" + ins + r"\2", txt, count=1, flags=re.S)
+                open(p, "w").write(txt)
+
+    for root, _, files in os.walk("ui"):
+        for fn in files:
+            if fn.endswith(".ts"):
+                p = os.path.join(root, fn)
+                txt = open(p, errors="ignore").read()
+                orig = txt
+                for g in CUSTOM_GLYPHS:
+                    key_old = f"[{g['enum']}.{g['clone_from']}]"
+                    key_new = f"[{g['enum']}.{g['name']}]"
+                    if key_old in txt and key_new not in txt:
+                        new_block = (
+                            f"\n\t{key_new}: {{\n"
+                            f"\t\tname: {json.dumps(g['label'])},\n"
+                            f"\t\tdescription: {json.dumps(g['desc'])},\n"
+                            f"\t\ticonUrl: 'https://zamimg.com{g['icon']}.jpg',\n"
+                            f"\t}},"
+                        )
+                        txt = re.sub(
+                            r"(\[" + re.escape(g["enum"]) + r"\." + re.escape(g["clone_from"]) + r"\]\s*:\s*\{[^}]*\},)",
+                            r"\1" + new_block,
+                            txt,
+                            count=1,
+                            flags=re.S,
+                        )
+                if txt != orig:
+                    open(p, "w").write(txt)
+    sys.exit(0)
 
 if mode == "pre_items":
     for root, _, files in os.walk("tools/database"):
@@ -34,31 +126,33 @@ if mode == "write_enum_dumper":
         'package main\nimport (\n\t"encoding/json"\n\t"os"\n\t"' + mod + '/sim/core/proto"\n)\n'
         'func main() {\n\tout := map[string]interface{}{\n'
         '\t\t"stats": proto.Stat_value,\n\t\t"statNames": proto.Stat_name,\n'
-        '\t\t"gems": proto.GemColor_value,\n\t\t"gemNames": proto.GemColor_name,\n\t}\n'
+        '\t\t"gems": proto.GemColor_value,\n\t\t"gemNames": proto.GemColor_name,\n'
+        '\t}\n'
         '\tb, _ := json.Marshal(out)\n\tos.WriteFile("/tmp/fm_enums.json", b, 0644)\n}\n'
     )
     open("dump_enums.go", "w").write(code)
     sys.exit(0)
 
-# Class reworks
+# 1. Shadow Priest: Glyph of Quick Pain (SW:P periodic ticks scale with Spell Haste)
 swp = "sim/priest/shadow_word_pain.go"
 if os.path.exists(swp):
     c = open(swp).read()
-    if "AffectedByCastSpeed" not in c:
+    if "GlyphOfQuickPain" not in c:
         c = re.sub(
             r"(TickLength:\s*time\.Second\s*\*\s*3,)",
-            r"\1\n\t\t\tAffectedByCastSpeed: priest.HasMajorGlyph(proto.PriestMajorGlyph_GlyphOfShadowWordPain),",
+            r"\1\n\t\t\tAffectedByCastSpeed: priest.HasMajorGlyph(proto.PriestMajorGlyph_GlyphOfQuickPain),",
             c,
         )
-    c = re.sub(r"if priest\.HasMajorGlyph\(proto\.PriestMajorGlyph_GlyphOfShadowWordPain\) \{[^}]*\}", "", c, flags=re.S)
-    open(swp, "w").write(c)
+        open(swp, "w").write(c)
 
+# 2. Balance Druid: +12% Base Damage & SP Coefficient on Starfire and Wrath
 for sp_file in ["sim/druid/starfire.go", "sim/druid/wrath.go"]:
     if os.path.exists(sp_file):
         c = open(sp_file).read()
         c = re.sub(r"(BonusCoefficient:\s*)([0-9.]+)", lambda m: f"{m.group(1)}{float(m.group(2))*1.12:.4f}", c)
         open(sp_file, "w").write(c)
 
+# 3. Retribution Paladin: 20% Fanaticism Divine Storm reset + Glyph of Reckoning
 ret_ds = "sim/paladin/divine_storm.go"
 if os.path.exists(ret_ds):
     c = open(ret_ds).read()
@@ -66,6 +160,60 @@ if os.path.exists(ret_ds):
     if "Fanaticism DS Reset" not in c:
         c = c.replace("paladin.DivineStorm.CD.Use(sim)", "paladin.DivineStorm.CD.Use(sim)" + hook)
     open(ret_ds, "w").write(c)
+
+hor_file = "sim/paladin/hand_of_reckoning.go"
+if os.path.exists(hor_file):
+    c = open(hor_file).read()
+    if "GlyphOfReckoning" not in c:
+        if "GlyphOfHandOfReckoning" in c:
+            c = c.replace(
+                "paladin.HasMajorGlyph(proto.PaladinMajorGlyph_GlyphOfHandOfReckoning)",
+                "(paladin.HasMajorGlyph(proto.PaladinMajorGlyph_GlyphOfHandOfReckoning) || paladin.HasMajorGlyph(proto.PaladinMajorGlyph_GlyphOfReckoning))",
+            )
+        else:
+            c = re.sub(
+                r"(func\s*\(paladin\s*\*Paladin\)\s*registerHandOfReckoningSpell\(\)\s*\{)",
+                r"\1\n\t_ = paladin.HasMajorGlyph(proto.PaladinMajorGlyph_GlyphOfReckoning)",
+                c,
+            )
+        open(hor_file, "w").write(c)
+
+# 4. Warrior: Glyph of Shattering Throw (instant cast & usable in any stance)
+st_file = "sim/warrior/shattering_throw.go"
+if os.path.exists(st_file):
+    c = open(st_file).read()
+    if "GlyphOfShatteringThrow" not in c:
+        c = re.sub(
+            r"CastTime:\s*time\.Millisecond\s*\*\s*1500\s*,",
+            "CastTime: core.TernaryDuration(warrior.HasMajorGlyph(proto.WarriorMajorGlyph_GlyphOfShatteringThrow), 0, time.Millisecond*1500),",
+            c,
+        )
+        c = re.sub(
+            r"StanceMask:\s*BattleStance\s*,",
+            "StanceMask: core.Ternary(warrior.HasMajorGlyph(proto.WarriorMajorGlyph_GlyphOfShatteringThrow), AnyStance, BattleStance),",
+            c,
+        )
+        open(st_file, "w").write(c)
+
+# 5. Death Knight: Glyph of Army of the Dead (suppresses ghoul taunt)
+aotd_file = "sim/deathknight/army_of_the_dead.go"
+if os.path.exists(aotd_file):
+    c = open(aotd_file).read()
+    if "GlyphOfArmyOfTheDead" not in c:
+        if "HasMinorGlyph" in c:
+            c = re.sub(
+                r"(dk\.HasMinorGlyph\(proto\.DeathknightMinorGlyph_GlyphOf[A-Za-z]+\))",
+                r"(\1 || dk.HasMinorGlyph(proto.DeathknightMinorGlyph_GlyphOfArmyOfTheDead))",
+                c,
+                count=1,
+            )
+        else:
+            c = re.sub(
+                r"(func\s*\(dk\s*\*Deathknight\)\s*registerArmyOfTheDeadSpell\(\)\s*\{)",
+                r"\1\n\t_ = dk.HasMinorGlyph(proto.DeathknightMinorGlyph_GlyphOfArmyOfTheDead)",
+                c,
+            )
+        open(aotd_file, "w").write(c)
 
 enums = json.load(open("/tmp/fm_enums.json"))
 stat_enum = enums["stats"]
@@ -198,6 +346,18 @@ def add_variant(g_key, item_id, ilvl, quality, label):
 db = json.load(open(db_path))
 db["items"] = [it for it in db["items"] if "Atiesh" not in it.get("name", "")]
 
+if "glyphs" in db and isinstance(db["glyphs"], list):
+    custom_glyph_ids = {g["id"] for g in CUSTOM_GLYPHS}
+    db["glyphs"] = [gl for gl in db["glyphs"] if gl.get("id") not in custom_glyph_ids]
+    sample_gl = db["glyphs"][0] if db["glyphs"] else {}
+    for g in CUSTOM_GLYPHS:
+        gl_entry = {"id": g["id"], "name": g["label"], "description": g["desc"]}
+        if "iconUrl" in sample_gl:
+            gl_entry["iconUrl"] = f"https://zamimg.com{g['icon']}.jpg"
+        else:
+            gl_entry["icon"] = g["icon"]
+        db["glyphs"].append(gl_entry)
+
 ulduar_revert = {252: 239, 239: 226, 232: 226, 225: 219}
 for it in db["items"]:
     iid, old_ilvl = it.get("id", 0), it.get("ilvl", 0)
@@ -234,7 +394,6 @@ arr_len = max(len(base_by_name.get("Val'anyr, Hammer of Ancient Kings", {}).get(
 def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None, min_dmg=None, max_dmg=None, speed=None, sockets=None, socket_bonus=None, tip_lines=None, proc_text=None):
     is_upgrade_copy = (new_id != base_it["id"]) and (norm_name(new_name) == norm_name(base_it.get("name")))
     clone = json.loads(json.dumps(base_it))
-    # Set phase=99 on upgraded duplicate variants so the Item Select menu shows strictly 1 base row per item with zero blank scroll gaps
     clone.update({"id": new_id, "name": new_name, "ilvl": ilvl, "phase": 99 if is_upgrade_copy else 1})
     if quality is not None: clone["quality"] = quality
     if icon and "icon" in clone: clone["icon"] = icon
