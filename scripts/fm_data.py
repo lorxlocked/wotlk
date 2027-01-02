@@ -71,7 +71,7 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "".join(["https://", "wow.", "zamimg.com", icon_name, ".jpg"])
+    return "/".join(["https:", "", "zamimg.com", "images", "wow", "icons", "large", icon_name + ".jpg"])
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -522,7 +522,7 @@ def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None
     if tip_lines:
         custom_tooltips[str(new_id)] = {"lines": tip_lines, "quality": quality or 4}
         p_lines = extract_proc_lines(tip_lines)
-        if p_lines:
+        if p_lines and not is_base_override:
             proc_overrides[new_id] = {
                 "base_id": base_it["id"],
                 "proc_lines": p_lines,
@@ -696,6 +696,7 @@ def parse_proc_numbers(proc_lines):
     return nums
 
 cloned_effect_blocks = []
+seen_effect_ids = set()
 if os.path.isdir("sim/common/wotlk") and proc_overrides:
     wotlk_go_sources = []
     for fn in sorted(os.listdir("sim/common/wotlk")):
@@ -705,7 +706,9 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
 
     for new_id, info in sorted(proc_overrides.items()):
         base_id = info["base_id"]
-        if new_id in {230031, 231004, 131004, 228858, 46017}:
+        if new_id == base_id or new_id in {230031, 231004, 131004, 228858, 46017} or new_id in seen_effect_ids:
+            continue
+        if find_item_effect_block(combined_wotlk_go, new_id):
             continue
         blk = find_item_effect_block(combined_wotlk_go, base_id)
         if not blk:
@@ -713,9 +716,6 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
         dump_nums = parse_proc_numbers(info["proc_lines"])
         blk_no_dur = re.sub(r"time\.(?:Second|Millisecond)\s*\*\s*\d+|\bMaxStacks\s*:\s*\d+", "", blk)
         go_nums = [int(x) for x in re.findall(r"(?<![A-Za-z0-9_])(\d{1,5})(?![A-Za-z0-9_])", blk_no_dur) if int(x) != base_id and int(x) >= 5]
-        needs_patch = (new_id != base_id) or (dump_nums and go_nums and dump_nums[0] != go_nums[0])
-        if not needs_patch:
-            continue
 
         patched_blk = re.sub(
             r"(\(\s*|\bItemID\s*:\s*)" + str(base_id) + r"\b",
@@ -723,17 +723,16 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
             blk,
             count=1,
         )
-        if new_id != base_id:
-            patched_blk = re.sub(
-                r'(Label\s*:\s*")([^"]+)(")',
-                lambda m: f'{m.group(1)}{m.group(2)} ({new_id}){m.group(3)}',
-                patched_blk,
-            )
-            patched_blk = re.sub(
-                r'(ActionID\s*:\s*core\.ActionID\s*\{\s*ItemID\s*:\s*)' + str(base_id) + r'\b',
-                lambda m: f'{m.group(1)}{new_id}',
-                patched_blk,
-            )
+        patched_blk = re.sub(
+            r'(Label\s*:\s*")([^"]+)(")',
+            lambda m: f'{m.group(1)}{m.group(2)} ({new_id}){m.group(3)}',
+            patched_blk,
+        )
+        patched_blk = re.sub(
+            r'(ActionID\s*:\s*core\.ActionID\s*\{\s*ItemID\s*:\s*)' + str(base_id) + r'\b',
+            lambda m: f'{m.group(1)}{new_id}',
+            patched_blk,
+        )
         for g_val, d_val in zip(go_nums, dump_nums):
             if g_val != d_val:
                 patched_blk = re.sub(
@@ -741,13 +740,12 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
                     str(d_val),
                     patched_blk,
                 )
+        seen_effect_ids.add(new_id)
         cloned_effect_blocks.append(patched_blk)
 
 if os.path.isdir("sim/common/wotlk"):
     extra_effects_str = ("\n\n\t" + "\n\n\t".join(cloned_effect_blocks)) if cloned_effect_blocks else ""
     extra_imports = ""
-    if "fmt." in extra_effects_str:
-        extra_imports += '\n\t"fmt"'
     if "math." in extra_effects_str:
         extra_imports += '\n\t"math"'
     if "proto." in extra_effects_str:
