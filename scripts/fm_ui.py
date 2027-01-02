@@ -415,11 +415,15 @@ tooltip_script = f"""
   }}
 
   function findSlotContainer(linkEl) {{
+    const pickerRoot = linkEl.closest('.item-picker-root, .gear-picker-item, [class*="item-picker"]');
+    if (pickerRoot && !pickerRoot.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) {{
+      return pickerRoot;
+    }}
     let cur = linkEl.parentElement;
-    for (let i = 0; i < 4 && cur && cur !== document.body; i++) {{
+    for (let i = 0; i < 6 && cur && cur !== document.body; i++) {{
       const links = cur.querySelectorAll('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]');
       const ids = new Set(Array.from(links).map(getItemId).filter(Boolean));
-      if (ids.size === 1 && (cur.textContent || '').trim().length > 0) {{
+      if (ids.size === 1 && (cur.textContent || '').trim().length > 0 && cur.offsetHeight < 120) {{
         return cur;
       }}
       cur = cur.parentElement;
@@ -428,7 +432,7 @@ tooltip_script = f"""
   }}
 
   function findNameEl(slotEl, expectedName) {{
-    const named = slotEl.querySelector('.item-picker-name, [class*="name"]');
+    const named = slotEl.querySelector('.item-picker-name, [class*="item-picker-name"], [class*="name"]');
     if (named && (named.textContent || '').trim().length > 0) return named;
     const candidates = Array.from(slotEl.querySelectorAll('a, span, div')).filter(el => {{
       if (el.querySelector('select, input, img')) return false;
@@ -462,7 +466,7 @@ tooltip_script = f"""
       }}
     }});
 
-    document.querySelectorAll('.selector-modal-list li, .item-picker-dialog li').forEach(row => {{
+    document.querySelectorAll('.selector-modal-list li, .item-picker-dialog li, .modal li').forEach(row => {{
       const link = Array.from(row.querySelectorAll('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]')).find(
         el => (el.textContent || '').trim().length > 0 && !el.closest('[class*="icon"]')
       );
@@ -536,7 +540,8 @@ tooltip_script = f"""
         ev.stopPropagation();
         const cid = sel.value;
         setModalCloak(true);
-        a.click();
+        const clickTarget = slotEl.querySelector('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]') || a;
+        clickTarget.click();
         let tries = 0;
         const poll = setInterval(() => {{
           tries++;
