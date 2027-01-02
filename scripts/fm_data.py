@@ -459,53 +459,25 @@ if "glyphs" in db and isinstance(db["glyphs"], list):
             gl_entry["icon"] = g["icon"]
         db["glyphs"].append(gl_entry)
 
-# Revert WotLK Classic Ulduar ilvl buffs back to true 3.3.5a ilvls & scale stats + tooltip text
-ulduar_335 = {252: 239, 239: 226, 232: 219, 225: 219}
+base_by_id, base_by_name, base_by_norm = {}, {}, {}
 for it in db["items"]:
-    iid, old_ilvl = it.get("id", 0), it.get("ilvl", 0)
-    if 45000 <= iid <= 46350 and iid != 46017 and old_ilvl in ulduar_335:
-        new_ilvl = ulduar_335[old_ilvl]
-        s_scale = 2.0 ** ((new_ilvl - old_ilvl) / 32.0)
-        d_scale = 2.0 ** ((new_ilvl - old_ilvl) / 64.0)
-        it["ilvl"] = new_ilvl
-        st, fixes = it.get("stats", []), []
-        for idx, val in enumerate(st):
-            if val and val > 0 and idx != armor_idx:
-                nv = max(1, int(round(val * s_scale)))
-                st[idx] = nv
-                fixes.append(f"\t\t\tit.Stats[{idx}] = {float(nv)}")
-        dfix = ""
-        if it.get("weaponDamageMin"):
-            it["weaponDamageMin"] = max(1, int(round(it["weaponDamageMin"] * d_scale)))
-            dfix += f"\n\t\t\tit.WeaponDamageMin = {float(it['weaponDamageMin'])}"
-        if it.get("weaponDamageMax"):
-            it["weaponDamageMax"] = max(1, int(round(it["weaponDamageMax"] * d_scale)))
-            dfix += f"\n\t\t\tit.WeaponDamageMax = {float(it['weaponDamageMax'])}"
-        if isinstance(it.get("tooltip"), list):
-            new_tip = []
-            for line in it["tooltip"]:
-                if isinstance(line, str):
-                    line = re.sub(r"Item Level \d+", f"Item Level {new_ilvl}", line)
-                    line = re.sub(r"\+(\d+)\s+(Strength|Agility|Stamina|Intellect|Spirit)", lambda m: f"+{max(1, int(round(int(m.group(1))*s_scale)))} {m.group(2)}", line)
-                    line = re.sub(r"(by\s+)(\d+)(\s+for\s+\d+\s+sec|\.)", lambda m: f"{m.group(1)}{max(1, int(round(int(m.group(2))*s_scale)))}{m.group(3)}", line)
-                new_tip.append(line)
-            it["tooltip"] = new_tip
-        if fixes or dfix:
-            go_init_lines.append(f"\tif base, ok := ByID[{iid}]; ok {{\n\t\t\tit := base\n\t\t\tit.Ilvl = {new_ilvl}{dfix}\n" + "\n".join(fixes) + f"\n\t\t\tByID[{iid}] = it\n\t\t}}")
-
-base_by_name, base_by_norm = {}, {}
-for it in db["items"]:
+    if it.get("id"):
+        base_by_id[it["id"]] = it
     if it.get("name"):
         base_by_name.setdefault(it["name"], it)
         base_by_norm.setdefault(norm_name(it["name"]), it)
 
 custom_items = []
+dumped_base_ids = set()
 arr_len = max(len(base_by_name.get("Val'anyr, Hammer of Ancient Kings", {}).get("stats", [])), max(stat_enum.values(), default=35) + 1)
 
 def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None, min_dmg=None, max_dmg=None, speed=None, sockets=None, socket_bonus=None, tip_lines=None, proc_text=None):
-    is_upgrade_copy = (new_id != base_it["id"]) and (norm_name(new_name) == norm_name(base_it.get("name")))
-    clone = json.loads(json.dumps(base_it))
-    clone.update({"id": new_id, "name": new_name, "ilvl": ilvl, "phase": 99 if is_upgrade_copy else 1})
+    is_base_override = (new_id == base_it["id"])
+    is_upgrade_copy = (not is_base_override) and (norm_name(new_name) == norm_name(base_it.get("name")))
+    clone = base_it if is_base_override else json.loads(json.dumps(base_it))
+    clone.update({"id": new_id, "name": new_name, "ilvl": ilvl})
+    if not is_base_override:
+        clone["phase"] = 99 if is_upgrade_copy else 1
     if quality is not None: clone["quality"] = quality
     if icon and "icon" in clone: clone["icon"] = icon
     if min_dmg is not None and "weaponDamageMin" in clone: clone["weaponDamageMin"] = min_dmg
@@ -535,8 +507,11 @@ def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None
         add_variant(g_key, base_it["id"], b_ilvl, b_qual, b_lbl)
         add_variant(g_key, new_id, ilvl, quality or 4, n_lbl)
 
-    custom_items[:] = [ci for ci in custom_items if ci.get("id") != new_id]
-    custom_items.append(clone)
+    if not is_base_override:
+        custom_items[:] = [ci for ci in custom_items if ci.get("id") != new_id]
+        custom_items.append(clone)
+    else:
+        dumped_base_ids.add(new_id)
 
     s_lines = "\n".join(f"\t\tit.Stats[{idx}] = {float(val)}" for idx, val in stats_map.items() if val)
     d_lines = ""
@@ -551,16 +526,15 @@ def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None
 
     go_init_lines.append(f'\tif base, ok := ByID[{base_it["id"]}]; ok {{\n\t\tit := base\n\t\tit.ID = {new_id}\n\t\tit.Name = "{new_name}"\n\t\tit.Ilvl = {ilvl}\n\t\tit.Stats = stats.Stats{{}}{d_lines}\n{s_lines}\n\t\tByID[{new_id}] = it\n\t}}')
 
+# 1. Apply ALL items present in FMItemDumper.lua directly onto db.json & Go
 for k_id, entry in dump_items.items():
     if not isinstance(entry, dict): continue
     cid = entry.get("id") or (int(k_id) if isinstance(k_id, int) else None)
     cname, cclass = entry.get("name", ""), entry.get("class", "")
     cilvl, cqual = entry.get("ilvl", 0), entry.get("quality", 4)
     if not cid or not cname or cclass not in {"Armor", "Weapon"} or cilvl < 187: continue
-    base_it = base_by_name.get(cname) or base_by_norm.get(norm_name(cname))
+    base_it = base_by_id.get(cid) or base_by_name.get(cname) or base_by_norm.get(norm_name(cname))
     if not base_it: continue
-    if cid == base_it["id"] and not (45000 <= cid <= 46350):
-        continue
 
     s_map, sockets, sb_map, clean_lines = {}, [], {}, []
     raw_stats = entry.get("stats") or {}
@@ -601,6 +575,75 @@ for k_id, entry in dump_items.items():
 
     icon_name = entry.get("icon", "").split("\\")[-1].lower() or None
     register_item(base_it, cid, base_it["name"], cilvl, cqual, s_map, icon=icon_name, min_dmg=min_dmg, max_dmg=max_dmg, speed=speed, sockets=sockets or None, socket_bonus=sb_map or None, tip_lines=clean_lines or None)
+
+# 2. Fallback 3.3.5a scaling for any Ulduar items NOT present in FMItemDumper.lua
+ulduar_335 = {252: 239, 239: 226, 232: 226, 225: 219}
+scaled_ulduar_map = {}
+
+def scale_tooltip_html(html, new_ilvl, s_scale, d_scale):
+    if not isinstance(html, str):
+        return html
+    html = re.sub(r"Item Level\s*(?:<!--ilvl-->)?\d+", f"Item Level {new_ilvl}", html)
+    html = re.sub(
+        r"\+(\d+)(\s*(?:<!--stat\d+-->)?\s*(?:Strength|Agility|Stamina|Intellect|Spirit))",
+        lambda m: f"+{max(1, int(round(int(m.group(1))*s_scale)))}{m.group(2)}",
+        html,
+    )
+    html = re.sub(
+        r"(\bby\s+)(\d+)(\s+for\s+\d+\s+sec|\.)",
+        lambda m: f"{m.group(1)}{max(1, int(round(int(m.group(2))*s_scale)))}{m.group(3)}",
+        html,
+    )
+    html = re.sub(
+        r"(\b)(\d+)\s*-\s*(\d+)(\s+Damage\b)",
+        lambda m: f"{m.group(1)}{max(1, int(round(int(m.group(2))*d_scale)))} - {max(1, int(round(int(m.group(3))*d_scale)))}{m.group(4)}",
+        html,
+    )
+    return html
+
+for it in db["items"]:
+    iid, old_ilvl = it.get("id", 0), it.get("ilvl", 0)
+    if iid in dumped_base_ids:
+        continue
+    if 45000 <= iid <= 46350 and iid != 46017 and old_ilvl in ulduar_335:
+        new_ilvl = ulduar_335[old_ilvl]
+        s_scale = 2.0 ** ((new_ilvl - old_ilvl) / 32.0)
+        d_scale = 2.0 ** ((new_ilvl - old_ilvl) / 64.0)
+        scaled_ulduar_map[str(iid)] = (new_ilvl, s_scale, d_scale)
+        it["ilvl"] = new_ilvl
+        st, fixes = it.get("stats", []), []
+        for idx, val in enumerate(st):
+            if val and val > 0 and idx != armor_idx:
+                nv = max(1, int(round(val * s_scale)))
+                st[idx] = nv
+                fixes.append(f"\t\t\tit.Stats[{idx}] = {float(nv)}")
+        dfix = ""
+        if it.get("weaponDamageMin"):
+            it["weaponDamageMin"] = max(1, int(round(it["weaponDamageMin"] * d_scale)))
+            dfix += f"\n\t\t\tit.WeaponDamageMin = {float(it['weaponDamageMin'])}"
+        if it.get("weaponDamageMax"):
+            it["weaponDamageMax"] = max(1, int(round(it["weaponDamageMax"] * d_scale)))
+            dfix += f"\n\t\t\tit.WeaponDamageMax = {float(it['weaponDamageMax'])}"
+        if fixes or dfix:
+            go_init_lines.append(f"\tif base, ok := ByID[{iid}]; ok {{\n\t\t\tit := base\n\t\t\tit.Ilvl = {new_ilvl}{dfix}\n" + "\n".join(fixes) + f"\n\t\t\tByID[{iid}] = it\n\t\t}}")
+
+for root, _, files in os.walk("assets/database"):
+    for fn in files:
+        if "tooltip" in fn.lower() and fn.endswith(".json"):
+            tp = os.path.join(root, fn)
+            try:
+                tdata = json.load(open(tp, encoding="utf-8"))
+                if isinstance(tdata, dict):
+                    tchanged = False
+                    for sid, (nilvl, ssc, dsc) in scaled_ulduar_map.items():
+                        if sid in tdata and isinstance(tdata[sid], str):
+                            tdata[sid] = scale_tooltip_html(tdata[sid], nilvl, ssc, dsc)
+                            tchanged = True
+                    if tchanged:
+                        json.dump(tdata, open(tp, "w", encoding="utf-8"))
+                        print(f"[fm_data] Scaled fallback Ulduar tooltips in {tp}")
+            except Exception as e:
+                print(f"[fm_data] Tooltip patch skipped for {tp}: {e}")
 
 if "Betrayer of Humanity" in base_by_name:
     register_item(base_by_name["Betrayer of Humanity"], 230031, "Armata Strigoi", 232, 5, build_stats(str_v=131, sta=139, crit=81, arp=64), icon="inv_axe_2h_artifactmaw_d_05", min_dmg=673, max_dmg=1008, speed=3.6, sockets=[red_sock, yellow_sock], socket_bonus=build_stats(str_v=6), proc_text="Chance on hit: A forgotten soul is bound to your will. When 4 Forgotten Souls are accumulated, they will release, triggering an instant weapon attack.")
