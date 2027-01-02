@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -31,7 +31,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
+
+      - name: Cache Node Modules
+        id: cache-node
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-${{ hashFiles('package.json') }}
 
       - name: Install Protobuf Compiler & Go Plugin
         run: |
@@ -41,7 +47,9 @@ jobs:
 
       - name: Install Dependencies & Generate Base Database
         run: |
-          npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+          if [ "${{ steps.cache-node.outputs.cache-hit }}" != "true" ]; then
+            npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+          fi
           python3 scripts/fm_data.py pre_proto
           make proto
           python3 scripts/fm_data.py pre_items
