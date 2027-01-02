@@ -70,6 +70,11 @@ for root, _, files in os.walk("dist/wotlk"):
 tooltip_script = f"""
 <style>
   .wowhead-tooltip {{ display: none !important; }}
+  .item-picker-root {{
+    height: auto !important;
+    min-height: 46px !important;
+    overflow: visible !important;
+  }}
   .fm-ilvl-select {{
     background: #182032;
     color: #ffd100;
@@ -79,6 +84,8 @@ tooltip_script = f"""
     cursor: pointer;
     height: auto !important;
     width: auto !important;
+    position: relative;
+    z-index: 10;
   }}
   .fm-ilvl-select:hover {{ border-color: #ffd100; }}
   .fm-ilvl-select.fm-modal-sel {{
@@ -87,15 +94,15 @@ tooltip_script = f"""
     padding: 1px 4px;
     margin-left: 6px;
     vertical-align: middle;
-    max-width: 96px;
+    max-width: 105px;
   }}
   .fm-ilvl-select.fm-slot-sel {{
     display: inline-block;
     font-size: 10px;
     line-height: 1.2;
     padding: 0px 4px;
-    margin-top: 2px;
-    margin-bottom: 1px;
+    margin-left: 6px;
+    vertical-align: middle;
     max-width: 96px;
   }}
 </style>
@@ -414,34 +421,6 @@ tooltip_script = f"""
     }}, 25);
   }}
 
-  function findSlotContainer(linkEl) {{
-    const pickerRoot = linkEl.closest('.item-picker-root, .gear-picker-item, [class*="item-picker"]');
-    if (pickerRoot && !pickerRoot.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) {{
-      return pickerRoot;
-    }}
-    let cur = linkEl.parentElement;
-    for (let i = 0; i < 6 && cur && cur !== document.body; i++) {{
-      const links = cur.querySelectorAll('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]');
-      const ids = new Set(Array.from(links).map(getItemId).filter(Boolean));
-      if (ids.size === 1 && (cur.textContent || '').trim().length > 0 && cur.offsetHeight < 120) {{
-        return cur;
-      }}
-      cur = cur.parentElement;
-    }}
-    return null;
-  }}
-
-  function findNameEl(slotEl, expectedName) {{
-    const named = slotEl.querySelector('.item-picker-name, [class*="item-picker-name"], [class*="name"]');
-    if (named && (named.textContent || '').trim().length > 0) return named;
-    const candidates = Array.from(slotEl.querySelectorAll('a, span, div')).filter(el => {{
-      if (el.querySelector('select, input, img')) return false;
-      const t = (el.textContent || '').trim();
-      return t.length > 0 && (!expectedName || t === expectedName);
-    }});
-    return candidates[0] || null;
-  }}
-
   function updateUI() {{
     const modalRoot = getActiveModal();
     if (modalRoot) {{
@@ -466,6 +445,7 @@ tooltip_script = f"""
       }}
     }});
 
+    // 1. Inside Gear Picker modal list
     document.querySelectorAll('.selector-modal-list li, .item-picker-dialog li, .modal li').forEach(row => {{
       const link = Array.from(row.querySelectorAll('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]')).find(
         el => (el.textContent || '').trim().length > 0 && !el.closest('[class*="icon"]')
@@ -500,14 +480,11 @@ tooltip_script = f"""
       host.appendChild(sel);
     }});
 
-    const processedSlots = new Set();
-    itemNodes.forEach(a => {{
-      if (a.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
-      const slotEl = findSlotContainer(a);
-      if (!slotEl || processedSlots.has(slotEl)) return;
-      processedSlots.add(slotEl);
-
-      const id = getItemId(a);
+    // 2. Equipped gear slots (.item-picker-root)
+    document.querySelectorAll('.item-picker-root').forEach(slotEl => {{
+      if (slotEl.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
+      const iconLink = slotEl.querySelector('a.item-picker-icon, a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]');
+      const id = getItemId(iconLink);
       const variants = id ? UPGRADE_VARIANTS[id] : null;
       const existing = slotEl.querySelector('.fm-slot-sel');
 
@@ -516,11 +493,10 @@ tooltip_script = f"""
         return;
       }}
 
-      const itemInfo = DB_MAP && DB_MAP[id];
-      const expectedName = itemInfo ? itemInfo.name : '';
-      const nameEl = findNameEl(slotEl, expectedName);
+      const nameEl = slotEl.querySelector('.item-picker-name') || slotEl.querySelector('[class*="name"]');
       if (!nameEl) return;
 
+      const itemInfo = DB_MAP && DB_MAP[id];
       if (itemInfo && QUALITY_COLORS[itemInfo.quality]) {{
         nameEl.style.color = QUALITY_COLORS[itemInfo.quality];
       }}
@@ -533,15 +509,14 @@ tooltip_script = f"""
         }}
       }}
 
-      const itemName = (nameEl.textContent || '').trim() || expectedName;
+      const itemName = (nameEl.textContent || '').trim() || (itemInfo ? itemInfo.name : '');
       const sel = makeDropdown(variants, id, 'fm-slot-sel');
       sel.dataset.itemId = String(id);
       sel.addEventListener('change', ev => {{
         ev.stopPropagation();
         const cid = sel.value;
         setModalCloak(true);
-        const clickTarget = slotEl.querySelector('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]') || a;
-        clickTarget.click();
+        iconLink.click();
         let tries = 0;
         const poll = setInterval(() => {{
           tries++;
@@ -555,11 +530,7 @@ tooltip_script = f"""
         }}, 25);
       }});
 
-      const wrap = document.createElement('div');
-      wrap.style.cssText = 'display:flex;flex-direction:column;align-items:inherit;';
-      nameEl.parentNode.insertBefore(wrap, nameEl);
-      wrap.appendChild(nameEl);
-      wrap.appendChild(sel);
+      nameEl.insertAdjacentElement('afterend', sel);
     }});
   }}
 
