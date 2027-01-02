@@ -665,38 +665,64 @@ def extract_call_block(go_txt, match_start, open_paren_idx):
         i += 1
     return go_txt[match_start:i] if depth == 0 else None
 
-def find_item_effect_block(go_txt, target_id):
+def find_init_span(go_txt):
+    m_init = re.search(r"\bfunc\s+init\s*\(\s*\)\s*\{", go_txt)
+    if not m_init:
+        return None
+    i = m_init.end()
+    brace_depth = 1
+    in_str = None
+    while i < len(go_txt) and brace_depth > 0:
+        ch = go_txt[i]
+        if in_str:
+            if ch == "\\" and in_str != "`":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        else:
+            if ch in ('"', "'", "`"):
+                in_str = ch
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth -= 1
+                if brace_depth == 0:
+                    return (m_init.end(), i)
+        i += 1
+    return None
+
+def find_item_effect_block_in_span(go_txt, span, target_id):
     id_pat = re.compile(r"(?<![A-Za-z0-9_])" + str(target_id) + r"(?![A-Za-z0-9_])")
-    for m_init in re.finditer(r"\bfunc\s+init\s*\(\s*\)\s*\{", go_txt):
-        i = m_init.end()
-        brace_depth = 1
-        in_str = None
-        while i < len(go_txt) and brace_depth > 0:
-            ch = go_txt[i]
-            if in_str:
-                if ch == "\\" and in_str != "`":
-                    i += 2
-                    continue
-                if ch == in_str:
-                    in_str = None
-            else:
-                if ch in ('"', "'", "`"):
-                    in_str = ch
-                elif ch == "{":
-                    brace_depth += 1
-                elif ch == "}":
-                    brace_depth -= 1
-                elif brace_depth == 1 and (ch.isalpha() or ch == "_"):
-                    m_call = re.match(r"([A-Za-z0-9_.]+)\s*\(", go_txt[i:])
-                    if m_call:
-                        open_p = i + m_call.end() - 1
-                        blk = extract_call_block(go_txt, i, open_p)
-                        if blk:
-                            if id_pat.search(blk):
-                                return blk
-                            i += len(blk)
-                            continue
-            i += 1
+    i, end_i = span
+    brace_depth = 1
+    in_str = None
+    while i < end_i and brace_depth > 0:
+        ch = go_txt[i]
+        if in_str:
+            if ch == "\\" and in_str != "`":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        else:
+            if ch in ('"', "'", "`"):
+                in_str = ch
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth -= 1
+            elif brace_depth == 1 and (ch.isalpha() or ch == "_"):
+                m_call = re.match(r"([A-Za-z0-9_.]+)\s*\(", go_txt[i:end_i])
+                if m_call:
+                    open_p = i + m_call.end() - 1
+                    blk = extract_call_block(go_txt, i, open_p)
+                    if blk:
+                        if id_pat.search(blk):
+                            return blk
+                        i += len(blk)
+                        continue
+        i += 1
     return None
 
 def parse_proc_numbers(proc_lines):
@@ -718,78 +744,92 @@ def parse_proc_numbers(proc_lines):
                     nums.append(v2)
     return nums
 
-cloned_effect_blocks = []
+total_cloned = 0
 seen_effect_ids = set()
 if os.path.isdir("sim/common/wotlk") and proc_overrides:
-    wotlk_go_sources = []
+    wotlk_files = []
     for fn in sorted(os.listdir("sim/common/wotlk")):
         if fn.endswith(".go") and not fn.startswith("zz_frostmourne"):
-            wotlk_go_sources.append(open(os.path.join("sim/common/wotlk", fn), encoding="utf-8", errors="ignore").read())
-    combined_wotlk_go = "\n".join(wotlk_go_sources)
+            fp = os.path.join("sim/common/wotlk", fn)
+            raw_txt = open(fp, encoding="utf-8", errors="ignore").read()
+            raw_txt = re.sub(r"\n?\t// FM_CLONED_START.*?// FM_CLONED_END\n?", "", raw_txt, flags=re.S)
+            wotlk_files.append((fp, raw_txt))
 
-    for new_id, info in sorted(proc_overrides.items()):
-        base_id = info["base_id"]
-        if new_id == base_id or new_id in {230031, 231004, 131004, 228858, 46017} or new_id in seen_effect_ids:
-            continue
-        if find_item_effect_block(combined_wotlk_go, new_id):
-            continue
-        blk = find_item_effect_block(combined_wotlk_go, base_id)
-        if not blk:
-            continue
+    all_wotlk_combined = "\n".join(txt for _, txt in wotlk_files)
 
-        dump_nums = parse_proc_numbers(info["proc_lines"])
-        blk_no_dur = re.sub(
-            r"time\.(?:Second|Millisecond)\s*\*\s*\d+|\b(?:MaxStacks|PPM|ProcChance)\s*:\s*\d+",
-            "",
-            blk,
-        )
-        go_nums = [
-            int(x)
-            for x in re.findall(r"(?<![A-Za-z0-9_])(\d{1,5})(?![A-Za-z0-9_])", blk_no_dur)
-            if int(x) != base_id and int(x) >= 5
-        ]
+    for fp, go_txt in wotlk_files:
+        span = find_init_span(go_txt)
+        if not span:
+            continue
+        file_cloned_blocks = []
 
-        patched_blk = re.sub(
-            r"(?<![A-Za-z0-9_])" + str(base_id) + r"(?![A-Za-z0-9_])",
-            str(new_id),
-            blk,
-            count=1,
-        )
-        patched_blk = re.sub(
-            r'(Label\s*:\s*")([^"]+)(")',
-            lambda m: f'{m.group(1)}{m.group(2)} ({new_id}){m.group(3)}',
-            patched_blk,
-        )
-        patched_blk = re.sub(
-            r'(ActionID\s*:\s*core\.ActionID\s*\{\s*ItemID\s*:\s*)' + str(base_id) + r'\b',
-            f'ActionID: core.ActionID{{ItemID: {new_id}',
-            patched_blk,
-        )
-        for g_val, d_val in zip(go_nums, dump_nums):
-            if g_val != d_val and abs(d_val - g_val) <= max(15, int(g_val * 0.60)):
-                patched_blk = re.sub(
-                    r"(?<![A-Za-z0-9_])" + str(g_val) + r"(?![A-Za-z0-9_])",
-                    str(d_val),
-                    patched_blk,
-                )
-        seen_effect_ids.add(new_id)
-        cloned_effect_blocks.append(patched_blk)
+        for new_id, info in sorted(proc_overrides.items()):
+            base_id = info["base_id"]
+            if new_id == base_id or new_id in {230031, 231004, 131004, 228858, 46017} or new_id in seen_effect_ids:
+                continue
+            if re.search(r"(?<![A-Za-z0-9_])" + str(new_id) + r"(?![A-Za-z0-9_])", all_wotlk_combined):
+                continue
+            blk = find_item_effect_block_in_span(go_txt, span, base_id)
+            if not blk:
+                continue
+
+            dump_nums = parse_proc_numbers(info["proc_lines"])
+            blk_no_dur = re.sub(
+                r"time\.(?:Second|Millisecond)\s*\*\s*\d+|\b(?:MaxStacks|PPM|ProcChance)\s*:\s*\d+",
+                "",
+                blk,
+            )
+            go_nums = [
+                int(x)
+                for x in re.findall(r"(?<![A-Za-z0-9_])(\d{1,5})(?![A-Za-z0-9_])", blk_no_dur)
+                if int(x) != base_id and int(x) >= 5
+            ]
+
+            patched_blk = re.sub(
+                r"(?<![A-Za-z0-9_])" + str(base_id) + r"(?![A-Za-z0-9_])",
+                str(new_id),
+                blk,
+                count=1,
+            )
+            patched_blk = re.sub(
+                r'("[^"\\]{2,}")',
+                lambda m: f'{m.group(1)[:-1]} ({new_id})"',
+                patched_blk,
+                count=1,
+            )
+            patched_blk = re.sub(
+                r'(ActionID\s*:\s*core\.ActionID\s*\{\s*ItemID\s*:\s*)' + str(base_id) + r'\b',
+                f'ActionID: core.ActionID{{ItemID: {new_id}',
+                patched_blk,
+            )
+            for g_val, d_val in zip(go_nums, dump_nums):
+                if g_val != d_val and abs(d_val - g_val) <= max(15, int(g_val * 0.60)):
+                    patched_blk = re.sub(
+                        r"(?<![A-Za-z0-9_])" + str(g_val) + r"(?![A-Za-z0-9_])",
+                        str(d_val),
+                        patched_blk,
+                    )
+            seen_effect_ids.add(new_id)
+            file_cloned_blocks.append(patched_blk)
+
+        if file_cloned_blocks:
+            total_cloned += len(file_cloned_blocks)
+            inject_str = (
+                "\n\t// FM_CLONED_START\n\t"
+                + "\n\n\t".join(file_cloned_blocks)
+                + "\n\t// FM_CLONED_END\n"
+            )
+            updated_go = go_txt[:span[1]] + inject_str + go_txt[span[1]:]
+            open(fp, "w", encoding="utf-8").write(updated_go)
+            print(f"[fm_data] Injected {len(file_cloned_blocks)} scaled proc effects into {fp}")
 
 if os.path.isdir("sim/common/wotlk"):
-    extra_effects_str = ("\n\n\t" + "\n\n\t".join(cloned_effect_blocks)) if cloned_effect_blocks else ""
-    extra_imports = ""
-    if "math." in extra_effects_str:
-        extra_imports += '\n\t"math"'
-    if "proto." in extra_effects_str:
-        extra_imports += f'\n\t"{mod_path}/sim/core/proto"'
-    if "stats." in extra_effects_str:
-        extra_imports += f'\n\t"{mod_path}/sim/core/stats"'
     proc_go = f'''package wotlk
 
 import (
 \t"time"
 
-\t"{mod_path}/sim/core"{extra_imports}
+\t"{mod_path}/sim/core"
 )
 
 func init() {{
@@ -902,9 +942,9 @@ func init() {{
 \t\t\t\t}}
 \t\t\t}}
 \t\t}}
-\t}}){extra_effects_str}
+\t}})
 }}
 '''
     open("sim/common/wotlk/zz_frostmourne_effects.go", "w", encoding="utf-8").write(proc_go)
-    if cloned_effect_blocks:
-        print(f"[fm_data] Cloned/scaled {len(cloned_effect_blocks)} Frostmourne item proc effects in Go")
+    if total_cloned:
+        print(f"[fm_data] Total cloned/scaled Frostmourne item proc effects across wotlk files: {total_cloned}")
