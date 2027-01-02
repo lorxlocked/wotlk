@@ -748,12 +748,15 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
 
 if os.path.isdir("sim/common/wotlk"):
     extra_effects_str = ("\n\n\t" + "\n\n\t".join(cloned_effect_blocks)) if cloned_effect_blocks else ""
+    extra_imports = f'\n\t"{mod_path}/sim/core/stats"' if "stats." in extra_effects_str else ""
+    if "math." in extra_effects_str:
+        extra_imports = '\n\t"math"' + extra_imports
     proc_go = f'''package wotlk
 
 import (
 \t"time"
 
-\t"{mod_path}/sim/core"
+\t"{mod_path}/sim/core"{extra_imports}
 )
 
 func init() {{
