@@ -49,14 +49,14 @@ for g_key, variants in upgrade_groups.items():
         id_to_variants[str(v["id"])] = sorted_v
         id_to_group_key[str(v["id"])] = g_key
 
-with open("dist/wotlk/tooltips.js", "w") as f:
+with open("dist/wotlk/tooltips.js", "w", encoding="utf-8") as f:
     f.write("window.whTooltips = { colorLinks: false, iconizeLinks: false, renameLinks: false };\n")
 
 for root, _, files in os.walk("dist/wotlk"):
     for fn in files:
         if fn.endswith(".js"):
             p = os.path.join(root, fn)
-            txt = open(p, errors="ignore").read()
+            txt = open(p, encoding="utf-8", errors="ignore").read()
             orig = txt
             txt = txt.replace("Glyph of Shadow Word: Pain", "Glyph of Quick Pain")
             txt = txt.replace(
@@ -65,7 +65,7 @@ for root, _, files in os.walk("dist/wotlk"):
             )
             txt = re.sub(r"(minIlvl\s*:\s*)(200|213)\b", r"\g<1>187", txt)
             if txt != orig:
-                open(p, "w").write(txt)
+                open(p, "w", encoding="utf-8").write(txt)
 
 tooltip_script = f"""
 <style>
@@ -96,7 +96,7 @@ tooltip_script = f"""
     padding: 0px 4px;
     margin-top: 2px;
     margin-bottom: 1px;
-    max-width: 90px;
+    max-width: 96px;
   }}
 </style>
 <script>
@@ -133,6 +133,7 @@ tooltip_script = f"""
           DB_MAP[String(it.id)] = it;
         }}
       }}
+      updateUI();
     }})
     .catch(() => {{}});
 
@@ -282,8 +283,11 @@ tooltip_script = f"""
   }}
 
   function getItemId(el) {{
-    const src = (el.getAttribute('data-wowhead') || '') + ' ' + (el.getAttribute('href') || '');
+    if (!el) return null;
+    const src = (el.dataset && el.dataset.fmItemId ? ('item=' + el.dataset.fmItemId + ' ') : '') +
+      (el.getAttribute('data-wowhead') || '') + ' ' + (el.getAttribute('href') || '');
     const m = src.match(/item=(\\d+)/);
+    if (m && el.dataset) el.dataset.fmItemId = m[1];
     return m ? m[1] : null;
   }}
 
@@ -386,7 +390,9 @@ tooltip_script = f"""
     const pollRow = setInterval(() => {{
       tries++;
       const curModal = getActiveModal();
-      const mounted = curModal && curModal.querySelector('a[href*="item=' + cid + '"], [data-wowhead*="item=' + cid + '"]');
+      const mounted = curModal && Array.from(curModal.querySelectorAll('a, [data-wowhead], [data-fm-item-id]')).find(
+        el => getItemId(el) === String(cid)
+      );
       if (mounted) {{
         clearInterval(pollRow);
         const row = mounted.closest('li');
@@ -410,8 +416,8 @@ tooltip_script = f"""
 
   function findSlotContainer(linkEl) {{
     let cur = linkEl.parentElement;
-    for (let i = 0; i < 3 && cur && cur !== document.body; i++) {{
-      const links = cur.querySelectorAll('a[href*="item="]');
+    for (let i = 0; i < 4 && cur && cur !== document.body; i++) {{
+      const links = cur.querySelectorAll('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]');
       const ids = new Set(Array.from(links).map(getItemId).filter(Boolean));
       if (ids.size === 1 && (cur.textContent || '').trim().length > 0) {{
         return cur;
@@ -445,8 +451,10 @@ tooltip_script = f"""
       }});
     }}
 
+    const itemNodes = Array.from(document.querySelectorAll('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]'));
+
     const equippedGroupToId = {{}};
-    document.querySelectorAll('a[href*="item="]').forEach(a => {{
+    itemNodes.forEach(a => {{
       if (a.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
       const id = getItemId(a);
       if (id && ID_TO_GROUP[id]) {{
@@ -454,9 +462,8 @@ tooltip_script = f"""
       }}
     }});
 
-    // 1. Inside Gear Picker modal list: every item appears once as its base row with an ilvl dropdown
     document.querySelectorAll('.selector-modal-list li, .item-picker-dialog li').forEach(row => {{
-      const link = Array.from(row.querySelectorAll('a[href*="item="], [data-wowhead*="item="]')).find(
+      const link = Array.from(row.querySelectorAll('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]')).find(
         el => (el.textContent || '').trim().length > 0 && !el.closest('[class*="icon"]')
       );
       if (!link) return;
@@ -489,9 +496,8 @@ tooltip_script = f"""
       host.appendChild(sel);
     }});
 
-    // 2. Below equipped item names on the main Gear page (never on center paperdoll icons)
     const processedSlots = new Set();
-    document.querySelectorAll('a[href*="item="]').forEach(a => {{
+    itemNodes.forEach(a => {{
       if (a.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
       const slotEl = findSlotContainer(a);
       if (!slotEl || processedSlots.has(slotEl)) return;
@@ -553,13 +559,20 @@ tooltip_script = f"""
   }}
 
   const obs = new MutationObserver(() => updateUI());
-  window.addEventListener('DOMContentLoaded', () => {{
+  function initObserver() {{
     updateUI();
-    obs.observe(document.body, {{ childList: true, subtree: true }});
-  }});
+    if (document.body) {{
+      obs.observe(document.body, {{ childList: true, subtree: true }});
+    }}
+  }}
+  if (document.readyState === 'loading') {{
+    window.addEventListener('DOMContentLoaded', initObserver);
+  }} else {{
+    initObserver();
+  }}
 
   document.addEventListener('mouseover', function(e) {{
-    const a = e.target.closest('a[href*="item="], [data-wowhead*="item="]');
+    const a = e.target.closest('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]');
     if (!a) return;
     const id = getItemId(a);
     if (!id) return;
@@ -576,7 +589,7 @@ tooltip_script = f"""
   }});
 
   document.addEventListener('mouseout', function(e) {{
-    if (e.target.closest('a[href*="item="], [data-wowhead*="item="]')) {{
+    if (e.target.closest('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]')) {{
       activeHoverId = null;
       if (tip) tip.style.display = 'none';
     }}
@@ -589,6 +602,6 @@ for root, _, files in os.walk("dist/wotlk"):
     for fn in files:
         if fn.endswith(".html"):
             hp = os.path.join(root, fn)
-            html = open(hp, errors="ignore").read()
+            html = open(hp, encoding="utf-8", errors="ignore").read()
             if "fm-unified-tip" not in html and "</body>" in html:
-                open(hp, "w").write(html.replace("</body>", tooltip_script + "\n</body>"))
+                open(hp, "w", encoding="utf-8").write(html.replace("</body>", tooltip_script + "\n</body>"))
