@@ -71,7 +71,7 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "/".join(["https:", "", "zamimg.com", "images", "wow", "icons", "large", icon_name + ".jpg"])
+    return "https://zamimg.com" + icon_name + ".jpg"
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -429,7 +429,12 @@ def parse_lua_table(text):
 dump_items = {}
 for cand in ["FMItemDumper.lua", "assets/database/FMItemDumper.lua", "scripts/FMItemDumper.lua"]:
     if os.path.exists(cand):
-        dump_items = parse_lua_table(open(cand, encoding="utf-8", errors="ignore").read())
+        main_tbl = parse_lua_table(open(cand, encoding="utf-8", errors="ignore").read())
+        for k_id, entry in main_tbl.items():
+            if isinstance(entry, dict):
+                cid = entry.get("id") or (int(k_id) if isinstance(k_id, int) else None)
+                if cid:
+                    dump_items[cid] = entry
         print(f"[fm_data] Loaded {len(dump_items)} items from {cand}")
         break
 
@@ -438,6 +443,7 @@ has_scaling = "scalingOptions" in ui_proto_txt or "scaling_options" in ui_proto_
 
 db_path = "assets/database/db.json"
 go_init_lines, custom_tooltips, upgrade_groups = [], {}, {}
+proc_overrides = {}
 
 def add_variant(g_key, item_id, ilvl, quality, label):
     grp = upgrade_groups.setdefault(g_key, [])
@@ -471,9 +477,26 @@ custom_items = []
 dumped_base_ids = set()
 arr_len = max(len(base_by_name.get("Val'anyr, Hammer of Ancient Kings", {}).get("stats", [])), max(stat_enum.values(), default=35) + 1)
 
+def extract_proc_lines(lines):
+    out = []
+    for ln in lines:
+        lt = ln.get("left", "") if isinstance(ln, dict) else str(ln)
+        if re.match(r"^(Equip|Use|Chance on hit):", lt):
+            if re.match(r"^Equip:\s*(Increases|Improves|Restores)\s+(your\s+)?(strength|agility|stamina|intellect|spirit|spell power|attack power|critical strike|haste|hit|armor penetration|expertise|defense|dodge|parry|shield block|block value|resilience|spell penetration|\d+\s+mana|\d+\s+health)", lt, re.I):
+                continue
+            out.append(lt)
+    return out
+
 def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None, min_dmg=None, max_dmg=None, speed=None, sockets=None, socket_bonus=None, tip_lines=None, proc_text=None):
     is_base_override = (new_id == base_it["id"])
     is_upgrade_copy = (not is_base_override) and (norm_name(new_name) == norm_name(base_it.get("name")))
+
+    old_ilvl = base_it.get("ilvl", 0)
+    old_stats = list(base_it.get("stats", []))
+    old_min = base_it.get("weaponDamageMin")
+    old_max = base_it.get("weaponDamageMax")
+    old_spd = base_it.get("weaponSpeed")
+
     clone = base_it if is_base_override else json.loads(json.dumps(base_it))
     clone.update({"id": new_id, "name": new_name, "ilvl": ilvl})
     if not is_base_override:
@@ -496,8 +519,18 @@ def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None
             if idx < len(sb): sb[idx] = val
         clone["socketBonus"] = sb
 
-    if tip_lines: custom_tooltips[str(new_id)] = {"lines": tip_lines, "quality": quality or 4}
-    elif proc_text: custom_tooltips[str(new_id)] = {"proc": proc_text, "quality": quality or 4}
+    if tip_lines:
+        custom_tooltips[str(new_id)] = {"lines": tip_lines, "quality": quality or 4}
+        p_lines = extract_proc_lines(tip_lines)
+        if p_lines:
+            proc_overrides[new_id] = {
+                "base_id": base_it["id"],
+                "proc_lines": p_lines,
+                "ilvl": ilvl,
+                "base_ilvl": old_ilvl,
+            }
+    elif proc_text:
+        custom_tooltips[str(new_id)] = {"proc": proc_text, "quality": quality or 4}
 
     if is_upgrade_copy:
         g_key = f"{norm_name(new_name)}::{base_it.get('type', '')}::{base_it.get('armorType', '')}::{base_it.get('weaponType', '')}"
@@ -513,21 +546,28 @@ def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None
     else:
         dumped_base_ids.add(new_id)
 
-    s_lines = "\n".join(f"\t\tit.Stats[{idx}] = {float(val)}" for idx, val in stats_map.items() if val)
-    d_lines = ""
-    if min_dmg is not None: d_lines += f"\n\t\tit.WeaponDamageMin = {float(min_dmg)}"
-    if max_dmg is not None: d_lines += f"\n\t\tit.WeaponDamageMax = {float(max_dmg)}"
-    if speed is not None: d_lines += f"\n\t\tit.SwingSpeed = {float(speed)}"
-    if sockets is not None:
-        d_lines += f"\n\t\tit.GemSockets = []proto.GemColor{{{', '.join(f'proto.GemColor({s})' for s in sockets)}}}"
-    if socket_bonus is not None:
-        sb_l = "\n".join(f"\t\tit.SocketBonus[{idx}] = {float(val)}" for idx, val in socket_bonus.items() if val)
-        d_lines += f"\n\t\tit.SocketBonus = stats.Stats{{}}\n{sb_l}"
+    stats_changed = (not is_base_override) or (ilvl != old_ilvl) or (st[:len(old_stats)] != old_stats) or (min_dmg is not None and min_dmg != old_min) or (max_dmg is not None and max_dmg != old_max) or (speed is not None and speed != old_spd)
+    if stats_changed:
+        s_lines = "\n".join(f"\t\tit.Stats[{idx}] = {float(val)}" for idx, val in stats_map.items() if val)
+        d_lines = ""
+        if min_dmg is not None: d_lines += f"\n\t\tit.WeaponDamageMin = {float(min_dmg)}"
+        if max_dmg is not None: d_lines += f"\n\t\tit.WeaponDamageMax = {float(max_dmg)}"
+        if speed is not None: d_lines += f"\n\t\tit.SwingSpeed = {float(speed)}"
+        if sockets is not None:
+            d_lines += f"\n\t\tit.GemSockets = []proto.GemColor{{{', '.join(f'proto.GemColor({s})' for s in sockets)}}}"
+        if socket_bonus is not None:
+            sb_l = "\n".join(f"\t\tit.SocketBonus[{idx}] = {float(val)}" for idx, val in socket_bonus.items() if val)
+            d_lines += f"\n\t\tit.SocketBonus = stats.Stats{{}}\n{sb_l}"
 
-    go_init_lines.append(f'\tif base, ok := ByID[{base_it["id"]}]; ok {{\n\t\tit := base\n\t\tit.ID = {new_id}\n\t\tit.Name = "{new_name}"\n\t\tit.Ilvl = {ilvl}\n\t\tit.Stats = stats.Stats{{}}{d_lines}\n{s_lines}\n\t\tByID[{new_id}] = it\n\t}}')
+        go_init_lines.append(f'\tif base, ok := ByID[{base_it["id"]}]; ok {{\n\t\tit := base\n\t\tit.ID = {new_id}\n\t\tit.Name = "{new_name}"\n\t\tit.Ilvl = {ilvl}\n\t\tit.Stats = stats.Stats{{}}{d_lines}\n{s_lines}\n\t\tByID[{new_id}] = it\n\t}}')
 
-# 1. Apply ALL items present in FMItemDumper.lua directly onto db.json & Go
-for k_id, entry in dump_items.items():
+# 1. Process base IDs first so base_it has exact server ilvl/stats before upgraded copies link to it
+sorted_dump = sorted(
+    dump_items.items(),
+    key=lambda kv: 0 if (isinstance(kv[1], dict) and (kv[1].get("id") or kv[0]) in base_by_id) else 1,
+)
+
+for k_id, entry in sorted_dump:
     if not isinstance(entry, dict): continue
     cid = entry.get("id") or (int(k_id) if isinstance(k_id, int) else None)
     cname, cclass = entry.get("name", ""), entry.get("class", "")
@@ -576,75 +616,7 @@ for k_id, entry in dump_items.items():
     icon_name = entry.get("icon", "").split("\\")[-1].lower() or None
     register_item(base_it, cid, base_it["name"], cilvl, cqual, s_map, icon=icon_name, min_dmg=min_dmg, max_dmg=max_dmg, speed=speed, sockets=sockets or None, socket_bonus=sb_map or None, tip_lines=clean_lines or None)
 
-# 2. Fallback 3.3.5a scaling for any Ulduar items NOT present in FMItemDumper.lua
-ulduar_335 = {252: 239, 239: 226, 232: 226, 225: 219}
-scaled_ulduar_map = {}
-
-def scale_tooltip_html(html, new_ilvl, s_scale, d_scale):
-    if not isinstance(html, str):
-        return html
-    html = re.sub(r"Item Level\s*(?:<!--ilvl-->)?\d+", f"Item Level {new_ilvl}", html)
-    html = re.sub(
-        r"\+(\d+)(\s*(?:<!--stat\d+-->)?\s*(?:Strength|Agility|Stamina|Intellect|Spirit))",
-        lambda m: f"+{max(1, int(round(int(m.group(1))*s_scale)))}{m.group(2)}",
-        html,
-    )
-    html = re.sub(
-        r"(\bby\s+)(\d+)(\s+for\s+\d+\s+sec|\.)",
-        lambda m: f"{m.group(1)}{max(1, int(round(int(m.group(2))*s_scale)))}{m.group(3)}",
-        html,
-    )
-    html = re.sub(
-        r"(\b)(\d+)\s*-\s*(\d+)(\s+Damage\b)",
-        lambda m: f"{m.group(1)}{max(1, int(round(int(m.group(2))*d_scale)))} - {max(1, int(round(int(m.group(3))*d_scale)))}{m.group(4)}",
-        html,
-    )
-    return html
-
-for it in db["items"]:
-    iid, old_ilvl = it.get("id", 0), it.get("ilvl", 0)
-    if iid in dumped_base_ids:
-        continue
-    if 45000 <= iid <= 46350 and iid != 46017 and old_ilvl in ulduar_335:
-        new_ilvl = ulduar_335[old_ilvl]
-        s_scale = 2.0 ** ((new_ilvl - old_ilvl) / 32.0)
-        d_scale = 2.0 ** ((new_ilvl - old_ilvl) / 64.0)
-        scaled_ulduar_map[str(iid)] = (new_ilvl, s_scale, d_scale)
-        it["ilvl"] = new_ilvl
-        st, fixes = it.get("stats", []), []
-        for idx, val in enumerate(st):
-            if val and val > 0 and idx != armor_idx:
-                nv = max(1, int(round(val * s_scale)))
-                st[idx] = nv
-                fixes.append(f"\t\t\tit.Stats[{idx}] = {float(nv)}")
-        dfix = ""
-        if it.get("weaponDamageMin"):
-            it["weaponDamageMin"] = max(1, int(round(it["weaponDamageMin"] * d_scale)))
-            dfix += f"\n\t\t\tit.WeaponDamageMin = {float(it['weaponDamageMin'])}"
-        if it.get("weaponDamageMax"):
-            it["weaponDamageMax"] = max(1, int(round(it["weaponDamageMax"] * d_scale)))
-            dfix += f"\n\t\t\tit.WeaponDamageMax = {float(it['weaponDamageMax'])}"
-        if fixes or dfix:
-            go_init_lines.append(f"\tif base, ok := ByID[{iid}]; ok {{\n\t\t\tit := base\n\t\t\tit.Ilvl = {new_ilvl}{dfix}\n" + "\n".join(fixes) + f"\n\t\t\tByID[{iid}] = it\n\t\t}}")
-
-for root, _, files in os.walk("assets/database"):
-    for fn in files:
-        if "tooltip" in fn.lower() and fn.endswith(".json"):
-            tp = os.path.join(root, fn)
-            try:
-                tdata = json.load(open(tp, encoding="utf-8"))
-                if isinstance(tdata, dict):
-                    tchanged = False
-                    for sid, (nilvl, ssc, dsc) in scaled_ulduar_map.items():
-                        if sid in tdata and isinstance(tdata[sid], str):
-                            tdata[sid] = scale_tooltip_html(tdata[sid], nilvl, ssc, dsc)
-                            tchanged = True
-                    if tchanged:
-                        json.dump(tdata, open(tp, "w", encoding="utf-8"))
-                        print(f"[fm_data] Scaled fallback Ulduar tooltips in {tp}")
-            except Exception as e:
-                print(f"[fm_data] Tooltip patch skipped for {tp}: {e}")
-
+# 2. Custom Frostmourne Legendaries
 if "Betrayer of Humanity" in base_by_name:
     register_item(base_by_name["Betrayer of Humanity"], 230031, "Armata Strigoi", 232, 5, build_stats(str_v=131, sta=139, crit=81, arp=64), icon="inv_axe_2h_artifactmaw_d_05", min_dmg=673, max_dmg=1008, speed=3.6, sockets=[red_sock, yellow_sock], socket_bonus=build_stats(str_v=6), proc_text="Chance on hit: A forgotten soul is bound to your will. When 4 Forgotten Souls are accumulated, they will release, triggering an instant weapon attack.")
 if "Envoy of Mortality" in base_by_name:
@@ -673,7 +645,109 @@ mod_path = get_mod_path()
 if os.path.isdir("sim/core/items") and go_init_lines:
     open("sim/core/items/zz_frostmourne_items.go", "w", encoding="utf-8").write(f'package items\n\nimport (\n\t"{mod_path}/sim/core/proto"\n\t"{mod_path}/sim/core/stats"\n)\n\nfunc init() {{\n' + "\n".join(go_init_lines) + "\n}\n")
 
+# 3. Clone & scale Go item/trinket proc effects (including NewSimpleStat*TrinketEffect & StatsProcConfig)
+def extract_call_block(go_txt, match_start, open_paren_idx):
+    depth = 1
+    i = open_paren_idx + 1
+    in_str = None
+    while i < len(go_txt) and depth > 0:
+        ch = go_txt[i]
+        if in_str:
+            if ch == "\\" and in_str != "`":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        else:
+            if ch in ('"', "'", "`"):
+                in_str = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+        i += 1
+    return go_txt[match_start:i] if depth == 0 else None
+
+def find_item_effect_block(go_txt, target_id):
+    pat_call = re.compile(r"((?:core\.)?New(?:ItemEffect|SimpleStatOffensiveTrinketEffect|SimpleStatDefensiveTrinketEffect))\(\s*" + str(target_id) + r"\s*,")
+    m = pat_call.search(go_txt)
+    if m:
+        open_p = go_txt.find("(", m.start())
+        return extract_call_block(go_txt, m.start(), open_p)
+
+    pat_cfg = re.compile(r"([A-Za-z0-9_]+)\(\s*StatsProcConfig\s*\{[^{}]*\bItemID\s*:\s*" + str(target_id) + r"\b", re.S)
+    m2 = pat_cfg.search(go_txt)
+    if m2:
+        open_p = go_txt.find("(", m2.start())
+        return extract_call_block(go_txt, m2.start(), open_p)
+
+    return None
+
+def parse_proc_numbers(proc_lines):
+    nums = []
+    for pl in proc_lines:
+        cleaned = re.sub(r"\b(?:for|every|within)\s+\d+(?:\.\d+)?\s*sec(?:onds?)?\b", "", pl, flags=re.I)
+        cleaned = re.sub(r"\bup to\s+\d+\s*times?\b", "", cleaned, flags=re.I)
+        for m in re.finditer(r"(?:by|for|grant|gain|deal|dealing|absorbing|restores|spell power by|attack power by|rating by)\s+(?:up to\s+)?(\d+(?:\.\d+)?)(?:\s+to\s+(\d+(?:\.\d+)?))?", cleaned, re.I):
+            v1 = int(float(m.group(1)))
+            if v1 >= 5:
+                nums.append(v1)
+            if m.group(2):
+                v2 = int(float(m.group(2)))
+                if v2 >= 5:
+                    nums.append(v2)
+    return nums
+
+cloned_effect_blocks = []
+if os.path.isdir("sim/common/wotlk") and proc_overrides:
+    wotlk_go_sources = []
+    for fn in sorted(os.listdir("sim/common/wotlk")):
+        if fn.endswith(".go") and not fn.startswith("zz_frostmourne"):
+            wotlk_go_sources.append(open(os.path.join("sim/common/wotlk", fn), encoding="utf-8", errors="ignore").read())
+    combined_wotlk_go = "\n".join(wotlk_go_sources)
+
+    for new_id, info in sorted(proc_overrides.items()):
+        base_id = info["base_id"]
+        if new_id in {230031, 231004, 131004, 228858, 46017}:
+            continue
+        blk = find_item_effect_block(combined_wotlk_go, base_id)
+        if not blk:
+            continue
+        dump_nums = parse_proc_numbers(info["proc_lines"])
+        blk_no_dur = re.sub(r"time\.(?:Second|Millisecond)\s*\*\s*\d+|\bMaxStacks\s*:\s*\d+", "", blk)
+        go_nums = [int(x) for x in re.findall(r"(?<![A-Za-z0-9_])(\d{1,5})(?![A-Za-z0-9_])", blk_no_dur) if int(x) != base_id and int(x) >= 5]
+        needs_patch = (new_id != base_id) or (dump_nums and go_nums and dump_nums[0] != go_nums[0])
+        if not needs_patch:
+            continue
+
+        patched_blk = re.sub(
+            r"(\(\s*|\bItemID\s*:\s*)" + str(base_id) + r"\b",
+            lambda m: f"{m.group(1)}{new_id}",
+            blk,
+            count=1,
+        )
+        if new_id != base_id:
+            patched_blk = re.sub(
+                r'(Label\s*:\s*")([^"]+)(")',
+                lambda m: f'{m.group(1)}{m.group(2)} ({new_id}){m.group(3)}',
+                patched_blk,
+            )
+            patched_blk = re.sub(
+                r'(ActionID\s*:\s*core\.ActionID\s*\{\s*ItemID\s*:\s*)' + str(base_id) + r'\b',
+                lambda m: f'{m.group(1)}{new_id}',
+                patched_blk,
+            )
+        for g_val, d_val in zip(go_nums, dump_nums):
+            if g_val != d_val:
+                patched_blk = re.sub(
+                    r"(?<![A-Za-z0-9_])" + str(g_val) + r"(?![A-Za-z0-9_])",
+                    str(d_val),
+                    patched_blk,
+                )
+        cloned_effect_blocks.append(patched_blk)
+
 if os.path.isdir("sim/common/wotlk"):
+    extra_effects_str = ("\n\n\t" + "\n\n\t".join(cloned_effect_blocks)) if cloned_effect_blocks else ""
     proc_go = f'''package wotlk
 
 import (
@@ -722,42 +796,45 @@ func init() {{
 \t\t}})
 \t}})
 
-\tcore.NewItemEffect(231004, func(agent core.Agent) {{
-\t\tcharacter := agent.GetCharacter()
-\t\tinstantLvB := character.RegisterAura(core.Aura{{
-\t\t\tLabel:    "Doomhammer Instant Lava Burst",
-\t\t\tActionID: core.ActionID{{ItemID: 231004}},
-\t\t\tDuration: time.Second * 15,
-\t\t\tOnGain: func(aura *core.Aura, sim *core.Simulation) {{
-\t\t\t\tfor _, sp := range character.Spellbook {{
-\t\t\t\t\tif sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505 {{ sp.CastTimeMultiplier -= 1 }}
-\t\t\t\t}}
-\t\t\t}},
-\t\t\tOnExpire: func(aura *core.Aura, sim *core.Simulation) {{
-\t\t\t\tfor _, sp := range character.Spellbook {{
-\t\t\t\t\tif sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505 {{ sp.CastTimeMultiplier += 1 }}
-\t\t\t\t}}
-\t\t\t}},
-\t\t\tOnCastComplete: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell) {{
-\t\t\t\tif spell.ActionID.SpellID == 60043 || spell.ActionID.SpellID == 51505 {{ aura.Deactivate(sim) }}
-\t\t\t}},
-\t\t}})
-\t\tcharacter.RegisterAura(core.Aura{{
-\t\t\tLabel:    "Doomhammer Trigger",
-\t\t\tDuration: core.NeverExpires,
-\t\t\tOnReset: func(aura *core.Aura, sim *core.Simulation) {{ aura.Activate(sim) }},
-\t\t\tOnPeriodicDamageDealt: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell, result *core.SpellResult) {{
-\t\t\t\tif spell.ActionID.SpellID == 49233 || spell.ActionID.SpellID == 49232 {{
-\t\t\t\t\tif sim.RandomFloat("Doomhammer Lava Surge") < 0.20 {{
-\t\t\t\t\t\tfor _, sp := range character.Spellbook {{
-\t\t\t\t\t\t\tif (sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505) && sp.CD.Timer != nil {{ sp.CD.Reset() }}
-\t\t\t\t\t\t}}
-\t\t\t\t\t\tinstantLvB.Activate(sim)
+\tfor _, dhID := range []int32{{131004, 231004}} {{
+\t\titemID := dhID
+\t\tcore.NewItemEffect(itemID, func(agent core.Agent) {{
+\t\t\tcharacter := agent.GetCharacter()
+\t\t\tinstantLvB := character.RegisterAura(core.Aura{{
+\t\t\t\tLabel:    "Doomhammer Instant Lava Burst",
+\t\t\t\tActionID: core.ActionID{{ItemID: itemID}},
+\t\t\t\tDuration: time.Second * 15,
+\t\t\t\tOnGain: func(aura *core.Aura, sim *core.Simulation) {{
+\t\t\t\t\tfor _, sp := range character.Spellbook {{
+\t\t\t\t\t\tif sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505 {{ sp.CastTimeMultiplier -= 1 }}
 \t\t\t\t\t}}
-\t\t\t\t}}
-\t\t\t}},
+\t\t\t\t}},
+\t\t\t\tOnExpire: func(aura *core.Aura, sim *core.Simulation) {{
+\t\t\t\t\tfor _, sp := range character.Spellbook {{
+\t\t\t\t\t\tif sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505 {{ sp.CastTimeMultiplier += 1 }}
+\t\t\t\t\t}}
+\t\t\t\t}},
+\t\t\t\tOnCastComplete: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell) {{
+\t\t\t\t\tif spell.ActionID.SpellID == 60043 || spell.ActionID.SpellID == 51505 {{ aura.Deactivate(sim) }}
+\t\t\t\t}},
+\t\t\t}})
+\t\t\tcharacter.RegisterAura(core.Aura{{
+\t\t\t\tLabel:    "Doomhammer Trigger",
+\t\t\t\tDuration: core.NeverExpires,
+\t\t\t\tOnReset: func(aura *core.Aura, sim *core.Simulation) {{ aura.Activate(sim) }},
+\t\t\t\tOnPeriodicDamageDealt: func(aura *core.Aura, sim *core.Simulation, spell *core.Spell, result *core.SpellResult) {{
+\t\t\t\t\tif spell.ActionID.SpellID == 49233 || spell.ActionID.SpellID == 49232 {{
+\t\t\t\t\t\tif sim.RandomFloat("Doomhammer Lava Surge") < 0.20 {{
+\t\t\t\t\t\t\tfor _, sp := range character.Spellbook {{
+\t\t\t\t\t\t\t\tif (sp.ActionID.SpellID == 60043 || sp.ActionID.SpellID == 51505) && sp.CD.Timer != nil {{ sp.CD.Reset() }}
+\t\t\t\t\t\t\t}}
+\t\t\t\t\t\t\tinstantLvB.Activate(sim)
+\t\t\t\t\t\t}}
+\t\t\t\t\t}}
+\t\t\t\t}},
+\t\t\t}})
 \t\t}})
-\t}})
+\t}}
 
 \tcore.NewItemEffect(228858, func(agent core.Agent) {{
 \t\tcharacter := agent.GetCharacter()
@@ -789,7 +866,9 @@ func init() {{
 \t\t\t\t}}
 \t\t\t}}
 \t\t}}
-\t}})
+\t}}){extra_effects_str}
 }}
 '''
     open("sim/common/wotlk/zz_frostmourne_effects.go", "w", encoding="utf-8").write(proc_go)
+    if cloned_effect_blocks:
+        print(f"[fm_data] Cloned/scaled {len(cloned_effect_blocks)} Frostmourne item proc effects in Go")
