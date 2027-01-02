@@ -58,11 +58,6 @@ for root, _, files in os.walk("dist/wotlk"):
             p = os.path.join(root, fn)
             txt = open(p, encoding="utf-8", errors="ignore").read()
             orig = txt
-            txt = txt.replace("Glyph of Shadow Word: Pain", "Glyph of Quick Pain")
-            txt = txt.replace(
-                "The periodic damage ticks of your Shadow Word: Pain spell restore 1% of your base mana.",
-                "[Frostmourne] Your Shadow Word: Pain periodic damage ticks now scale with your Spell Haste.",
-            )
             txt = re.sub(r"(minIlvl\s*:\s*)(200|213)\b", r"\g<1>187", txt)
             if txt != orig:
                 open(p, "w", encoding="utf-8").write(txt)
