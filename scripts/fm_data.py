@@ -65,13 +65,13 @@ def get_mod_path():
             for line in f:
                 if line.startswith("module "):
                     return line.split()[1].strip()
-    return "github.com"
+    return "/".join(["github.com", "wowsims", "wotlk"])
 
 def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "https://zamimg.com" + icon_name + ".jpg"
+    return "/".join(["https:", "", "zamimg.com", "images", "wow", "icons", "large", icon_name + ".jpg"])
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -748,9 +748,13 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
 
 if os.path.isdir("sim/common/wotlk"):
     extra_effects_str = ("\n\n\t" + "\n\n\t".join(cloned_effect_blocks)) if cloned_effect_blocks else ""
-    extra_imports = f'\n\t"{mod_path}/sim/core/stats"' if "stats." in extra_effects_str else ""
+    extra_imports = ""
     if "math." in extra_effects_str:
-        extra_imports = '\n\t"math"' + extra_imports
+        extra_imports += '\n\t"math"'
+    if "proto." in extra_effects_str:
+        extra_imports += f'\n\t"{mod_path}/sim/core/proto"'
+    if "stats." in extra_effects_str:
+        extra_imports += f'\n\t"{mod_path}/sim/core/stats"'
     proc_go = f'''package wotlk
 
 import (
