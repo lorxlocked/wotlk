@@ -775,14 +775,14 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
 
             dump_nums = parse_proc_numbers(info["proc_lines"])
             blk_no_dur = re.sub(
-                r"time\.(?:Second|Millisecond)\s*\*\s*\d+|\b(?:MaxStacks|PPM|ProcChance)\s*:\s*\d+",
+                r"time\.(?:Second|Millisecond)\s*\*\s*\d+|\b(?:MaxStacks|PPM|ProcChance|AuraID|SpellID|ItemID)\s*:\s*\d+",
                 "",
                 blk,
             )
             go_nums = [
                 int(x)
-                for x in re.findall(r"(?<![A-Za-z0-9_])(\d{1,5})(?![A-Za-z0-9_])", blk_no_dur)
-                if int(x) != base_id and int(x) >= 5
+                for x in re.findall(r"(?<![A-Za-z0-9_])(\d{1,4})(?![A-Za-z0-9_])", blk_no_dur)
+                if int(x) != base_id and 5 <= int(x) <= 2500
             ]
 
             patched_blk = re.sub(
