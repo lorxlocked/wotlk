@@ -407,11 +407,8 @@ tooltip_script = f"""
       if (mounted) {{
         clearInterval(pollRow);
         const row = mounted.closest('li');
-        if (row) {{
-          row.click();
-        }} else {{
-          mounted.click();
-        }}
+        if (row) row.click();
+        mounted.click();
         setTimeout(() => {{
           restoreFilters();
           if (silentClose) {{
