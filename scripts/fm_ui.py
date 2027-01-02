@@ -119,8 +119,8 @@ tooltip_script = f"""
         cloakStyle = document.createElement('style');
         cloakStyle.id = 'fm-modal-cloak';
         cloakStyle.textContent = (
-          '.modal, .modal.show, .modal-backdrop, .base-modal, [role="dialog"] {{' +
-          '  opacity: 0 !important; visibility: hidden !important; transition: none !important;' +
+          '.modal, .modal.show, .modal-backdrop, .base-modal, [role="dialog"], .selector-modal, .item-picker-dialog {{' +
+          '  opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; transition: none !important;' +
           '}}'
         );
         document.head.appendChild(cloakStyle);
@@ -291,11 +291,13 @@ tooltip_script = f"""
 
   function getItemId(el) {{
     if (!el) return null;
-    const src = (el.dataset && el.dataset.fmItemId ? ('item=' + el.dataset.fmItemId + ' ') : '') +
-      (el.getAttribute('data-wowhead') || '') + ' ' + (el.getAttribute('href') || '');
-    const m = src.match(/item=(\\d+)/);
-    if (m && el.dataset) el.dataset.fmItemId = m[1];
-    return m ? m[1] : null;
+    const liveSrc = (el.getAttribute('href') || '') + ' ' + (el.getAttribute('data-wowhead') || '');
+    const mLive = liveSrc.match(/item=(\\d+)/);
+    if (mLive) {{
+      if (el.dataset) el.dataset.fmItemId = mLive[1];
+      return mLive[1];
+    }}
+    return (el.dataset && el.dataset.fmItemId) ? el.dataset.fmItemId : null;
   }}
 
   function makeDropdown(variants, selectedId, extraClass) {{
@@ -309,13 +311,14 @@ tooltip_script = f"""
       if (String(v.id) === String(selectedId)) opt.selected = true;
       sel.appendChild(opt);
     }});
-    sel.addEventListener('click', ev => ev.stopPropagation());
-    sel.addEventListener('mousedown', ev => ev.stopPropagation());
+    ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup'].forEach(evtName => {{
+      sel.addEventListener(evtName, ev => ev.stopPropagation());
+    }});
     return sel;
   }}
 
   function getActiveModal() {{
-    return document.querySelector('.modal.show, .base-modal, [role="dialog"]');
+    return document.querySelector('.modal.show, .base-modal, [role="dialog"], .selector-modal, .item-picker-dialog');
   }}
 
   function findPhaseSelect(modalRoot) {{
@@ -328,24 +331,24 @@ tooltip_script = f"""
 
   function finishSilentSwap() {{
     const modalRoot = getActiveModal();
-    if (modalRoot) {{
-      const closeBtn = modalRoot.querySelector(
-        'button.btn-close, button.close, [aria-label="Close"], .modal-header button, .close-button'
-      );
-      if (closeBtn) closeBtn.click();
-      modalRoot.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true }}));
-      modalRoot.dispatchEvent(new MouseEvent('click', {{ bubbles: true }}));
+    if (!modalRoot) {{
+      setModalCloak(false);
+      return;
     }}
+    const closeBtn = modalRoot.querySelector(
+      'button.btn-close, button.close, [aria-label="Close"], .modal-header button, .close-button'
+    );
+    if (closeBtn) closeBtn.click();
     document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }}));
     let checks = 0;
     const waitClosed = setInterval(() => {{
       checks++;
       const stillOpen = getActiveModal();
-      if (!stillOpen || checks > 20) {{
+      if (!stillOpen || checks > 25) {{
         clearInterval(waitClosed);
         setModalCloak(false);
-      }} else if (checks % 4 === 0) {{
-        const btn = stillOpen.querySelector('button.btn-close, button.close, [aria-label="Close"], .modal-header button');
+      }} else if (checks % 5 === 0) {{
+        const btn = stillOpen.querySelector('button.btn-close, button.close, [aria-label="Close"], .modal-header button, .close-button');
         if (btn) btn.click();
       }}
     }}, 25);
@@ -383,6 +386,7 @@ tooltip_script = f"""
     }}
 
     const restoreFilters = () => {{
+      if (!getActiveModal()) return;
       if (phaseSel && prevPhase !== null) {{
         phaseSel.value = prevPhase;
         phaseSel.dispatchEvent(new Event('change', {{ bubbles: true }}));
@@ -403,8 +407,11 @@ tooltip_script = f"""
       if (mounted) {{
         clearInterval(pollRow);
         const row = mounted.closest('li');
-        if (row) row.click();
-        mounted.click();
+        if (row) {{
+          row.click();
+        }} else {{
+          mounted.click();
+        }}
         setTimeout(() => {{
           restoreFilters();
           if (silentClose) {{
@@ -412,7 +419,7 @@ tooltip_script = f"""
           }} else {{
             setTimeout(updateUI, 80);
           }}
-        }}, 35);
+        }}, 40);
       }} else if (tries > 40) {{
         clearInterval(pollRow);
         restoreFilters();
@@ -445,7 +452,6 @@ tooltip_script = f"""
       }}
     }});
 
-    // 1. Inside Gear Picker modal list
     document.querySelectorAll('.selector-modal-list li, .item-picker-dialog li, .modal li').forEach(row => {{
       const link = Array.from(row.querySelectorAll('a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]')).find(
         el => (el.textContent || '').trim().length > 0 && !el.closest('[class*="icon"]')
@@ -480,7 +486,6 @@ tooltip_script = f"""
       host.appendChild(sel);
     }});
 
-    // 2. Equipped gear slots (.item-picker-root)
     document.querySelectorAll('.item-picker-root').forEach(slotEl => {{
       if (slotEl.closest('.modal, .base-modal, [role="dialog"], .selector-modal-list, .item-picker-dialog')) return;
       const iconLink = slotEl.querySelector('a.item-picker-icon, a[href*="item="], [data-wowhead*="item="], [data-fm-item-id]');
