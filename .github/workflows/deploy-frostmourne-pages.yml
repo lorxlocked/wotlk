@@ -32,13 +32,6 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Cache Node Modules
-        id: cache-node
-        uses: actions/cache@v4
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('package.json') }}
-
       - name: Install Protobuf Compiler & Go Plugin
         run: |
           sudo apt-get update && sudo apt-get install -y protobuf-compiler
@@ -47,9 +40,7 @@ jobs:
 
       - name: Install Dependencies & Generate Base Database
         run: |
-          if [ "${{ steps.cache-node.outputs.cache-hit }}" != "true" ]; then
-            npm ci --legacy-peer-deps || npm install --legacy-peer-deps
-          fi
+          npm ci --legacy-peer-deps || npm install --legacy-peer-deps
           python3 scripts/fm_data.py pre_proto
           make proto
           python3 scripts/fm_data.py pre_items
@@ -67,6 +58,15 @@ jobs:
           make wasm
           npx tsc
           npx vite build --base=/wotlk/
+          mkdir -p dist/wotlk/assets
+          cp -rn assets/* dist/wotlk/assets/ 2>/dev/null || true
+          for dir in ui/*/; do
+            cls=$(basename "$dir")
+            if [ -f "dist/wotlk/ui/$cls/index.html" ]; then
+              mkdir -p "dist/wotlk/$cls"
+              cp -r "dist/wotlk/ui/$cls/"* "dist/wotlk/$cls/"
+            fi
+          done
 
       - name: Inject 3.3.5a Tooltips & Consolidated Upgrade Dropdowns
         run: |
