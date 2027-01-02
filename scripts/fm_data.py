@@ -71,7 +71,7 @@ def norm_name(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 def glyph_icon_url(icon_name):
-    return "/".join(["https:", "", "zamimg.com", "images", "wow", "icons", "large", icon_name + ".jpg"])
+    return "".join(["https://", "wow.", "zamimg.com", icon_name, ".jpg"])
 
 def append_to_enum_block(txt, enum_keyword, enum_name, new_line):
     m = re.search(r"\b" + enum_keyword + r"\s+" + re.escape(enum_name) + r"\s*\{", txt)
@@ -500,7 +500,7 @@ def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None
     clone = base_it if is_base_override else json.loads(json.dumps(base_it))
     clone.update({"id": new_id, "name": new_name, "ilvl": ilvl})
     if not is_base_override:
-        clone["phase"] = base_it.get("phase", 1) if is_upgrade_copy else 1
+        clone["phase"] = 99 if is_upgrade_copy else 1
     if quality is not None: clone["quality"] = quality
     if icon and "icon" in clone: clone["icon"] = icon
     if min_dmg is not None and "weaponDamageMin" in clone: clone["weaponDamageMin"] = min_dmg
@@ -561,7 +561,6 @@ def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None
 
         go_init_lines.append(f'\tif base, ok := ByID[{base_it["id"]}]; ok {{\n\t\tit := base\n\t\tit.ID = {new_id}\n\t\tit.Name = "{new_name}"\n\t\tit.Ilvl = {ilvl}\n\t\tit.Stats = stats.Stats{{}}{d_lines}\n{s_lines}\n\t\tByID[{new_id}] = it\n\t}}')
 
-# 1. Process base IDs first so base_it has exact server ilvl/stats before upgraded copies link to it
 sorted_dump = sorted(
     dump_items.items(),
     key=lambda kv: 0 if (isinstance(kv[1], dict) and (kv[1].get("id") or kv[0]) in base_by_id) else 1,
@@ -616,7 +615,6 @@ for k_id, entry in sorted_dump:
     icon_name = entry.get("icon", "").split("\\")[-1].lower() or None
     register_item(base_it, cid, base_it["name"], cilvl, cqual, s_map, icon=icon_name, min_dmg=min_dmg, max_dmg=max_dmg, speed=speed, sockets=sockets or None, socket_bonus=sb_map or None, tip_lines=clean_lines or None)
 
-# 2. Custom Frostmourne Legendaries
 if "Betrayer of Humanity" in base_by_name:
     register_item(base_by_name["Betrayer of Humanity"], 230031, "Armata Strigoi", 232, 5, build_stats(str_v=131, sta=139, crit=81, arp=64), icon="inv_axe_2h_artifactmaw_d_05", min_dmg=673, max_dmg=1008, speed=3.6, sockets=[red_sock, yellow_sock], socket_bonus=build_stats(str_v=6), proc_text="Chance on hit: A forgotten soul is bound to your will. When 4 Forgotten Souls are accumulated, they will release, triggering an instant weapon attack.")
 if "Envoy of Mortality" in base_by_name:
@@ -645,7 +643,6 @@ mod_path = get_mod_path()
 if os.path.isdir("sim/core/items") and go_init_lines:
     open("sim/core/items/zz_frostmourne_items.go", "w", encoding="utf-8").write(f'package items\n\nimport (\n\t"{mod_path}/sim/core/proto"\n\t"{mod_path}/sim/core/stats"\n)\n\nfunc init() {{\n' + "\n".join(go_init_lines) + "\n}\n")
 
-# 3. Clone & scale Go item/trinket proc effects (including NewSimpleStat*TrinketEffect & StatsProcConfig)
 def extract_call_block(go_txt, match_start, open_paren_idx):
     depth = 1
     i = open_paren_idx + 1
@@ -749,6 +746,8 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
 if os.path.isdir("sim/common/wotlk"):
     extra_effects_str = ("\n\n\t" + "\n\n\t".join(cloned_effect_blocks)) if cloned_effect_blocks else ""
     extra_imports = ""
+    if "fmt." in extra_effects_str:
+        extra_imports += '\n\t"fmt"'
     if "math." in extra_effects_str:
         extra_imports += '\n\t"math"'
     if "proto." in extra_effects_str:
