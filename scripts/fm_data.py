@@ -500,7 +500,7 @@ def register_item(base_it, new_id, new_name, ilvl, quality, stats_map, icon=None
     clone = base_it if is_base_override else json.loads(json.dumps(base_it))
     clone.update({"id": new_id, "name": new_name, "ilvl": ilvl})
     if not is_base_override:
-        clone["phase"] = 99 if is_upgrade_copy else 1
+        clone["phase"] = base_it.get("phase", 1) if is_upgrade_copy else 1
     if quality is not None: clone["quality"] = quality
     if icon and "icon" in clone: clone["icon"] = icon
     if min_dmg is not None and "weaponDamageMin" in clone: clone["weaponDamageMin"] = min_dmg
