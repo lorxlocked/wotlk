@@ -666,27 +666,37 @@ def extract_call_block(go_txt, match_start, open_paren_idx):
     return go_txt[match_start:i] if depth == 0 else None
 
 def find_item_effect_block(go_txt, target_id):
-    pat_call = re.compile(
-        r"((?:core\.)?New(?:ItemEffect|SimpleStatOffensiveTrinketEffect|SimpleStatDefensiveTrinketEffect|ProcStatBonusEffect))\(\s*"
-        + str(target_id)
-        + r"\s*,"
-    )
-    m = pat_call.search(go_txt)
-    if m:
-        open_p = go_txt.find("(", m.start())
-        return extract_call_block(go_txt, m.start(), open_p)
-
-    pat_cfg = re.compile(
-        r"([A-Za-z0-9_]+)\(\s*(?:StatsProcConfig|ProcStatBonusConfig)\s*\{[^{}]*\bItemID\s*:\s*"
-        + str(target_id)
-        + r"\b",
-        re.S,
-    )
-    m2 = pat_cfg.search(go_txt)
-    if m2:
-        open_p = go_txt.find("(", m2.start())
-        return extract_call_block(go_txt, m2.start(), open_p)
-
+    id_pat = re.compile(r"(?<![A-Za-z0-9_])" + str(target_id) + r"(?![A-Za-z0-9_])")
+    for m_init in re.finditer(r"\bfunc\s+init\s*\(\s*\)\s*\{", go_txt):
+        i = m_init.end()
+        brace_depth = 1
+        in_str = None
+        while i < len(go_txt) and brace_depth > 0:
+            ch = go_txt[i]
+            if in_str:
+                if ch == "\\" and in_str != "`":
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+            else:
+                if ch in ('"', "'", "`"):
+                    in_str = ch
+                elif ch == "{":
+                    brace_depth += 1
+                elif ch == "}":
+                    brace_depth -= 1
+                elif brace_depth == 1 and (ch.isalpha() or ch == "_"):
+                    m_call = re.match(r"([A-Za-z0-9_.]+)\s*\(", go_txt[i:])
+                    if m_call:
+                        open_p = i + m_call.end() - 1
+                        blk = extract_call_block(go_txt, i, open_p)
+                        if blk:
+                            if id_pat.search(blk):
+                                return blk
+                            i += len(blk)
+                            continue
+            i += 1
     return None
 
 def parse_proc_numbers(proc_lines):
@@ -740,8 +750,8 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
         ]
 
         patched_blk = re.sub(
-            r"(\(\s*|\bItemID\s*:\s*)" + str(base_id) + r"\b",
-            lambda m: f"{m.group(1)}{new_id}",
+            r"(?<![A-Za-z0-9_])" + str(base_id) + r"(?![A-Za-z0-9_])",
+            str(new_id),
             blk,
             count=1,
         )
@@ -751,12 +761,12 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
             patched_blk,
         )
         patched_blk = re.sub(
-            r'(ActionID\s*:\s*core\.ActionID\s*\{\s*(?:ItemID|SpellID)\s*:\s*)\d+\b',
+            r'(ActionID\s*:\s*core\.ActionID\s*\{\s*ItemID\s*:\s*)' + str(base_id) + r'\b',
             f'ActionID: core.ActionID{{ItemID: {new_id}',
             patched_blk,
         )
         for g_val, d_val in zip(go_nums, dump_nums):
-            if g_val != d_val:
+            if g_val != d_val and abs(d_val - g_val) <= max(15, int(g_val * 0.60)):
                 patched_blk = re.sub(
                     r"(?<![A-Za-z0-9_])" + str(g_val) + r"(?![A-Za-z0-9_])",
                     str(d_val),
