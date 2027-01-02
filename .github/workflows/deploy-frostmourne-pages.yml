@@ -55,18 +55,7 @@ jobs:
 
       - name: Build Full WoWSims Site & WebAssembly
         run: |
-          make wasm
-          npx tsc
-          npx vite build --base=/wotlk/
-          mkdir -p dist/wotlk/assets
-          cp -rn assets/* dist/wotlk/assets/ 2>/dev/null || true
-          for dir in ui/*/; do
-            cls=$(basename "$dir")
-            if [ -f "dist/wotlk/ui/$cls/index.html" ]; then
-              mkdir -p "dist/wotlk/$cls"
-              cp -r "dist/wotlk/ui/$cls/"* "dist/wotlk/$cls/"
-            fi
-          done
+          make host
 
       - name: Inject 3.3.5a Tooltips & Consolidated Upgrade Dropdowns
         run: |
