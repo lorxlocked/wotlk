@@ -666,13 +666,22 @@ def extract_call_block(go_txt, match_start, open_paren_idx):
     return go_txt[match_start:i] if depth == 0 else None
 
 def find_item_effect_block(go_txt, target_id):
-    pat_call = re.compile(r"((?:core\.)?New(?:ItemEffect|SimpleStatOffensiveTrinketEffect|SimpleStatDefensiveTrinketEffect))\(\s*" + str(target_id) + r"\s*,")
+    pat_call = re.compile(
+        r"((?:core\.)?New(?:ItemEffect|SimpleStatOffensiveTrinketEffect|SimpleStatDefensiveTrinketEffect|ProcStatBonusEffect))\(\s*"
+        + str(target_id)
+        + r"\s*,"
+    )
     m = pat_call.search(go_txt)
     if m:
         open_p = go_txt.find("(", m.start())
         return extract_call_block(go_txt, m.start(), open_p)
 
-    pat_cfg = re.compile(r"([A-Za-z0-9_]+)\(\s*StatsProcConfig\s*\{[^{}]*\bItemID\s*:\s*" + str(target_id) + r"\b", re.S)
+    pat_cfg = re.compile(
+        r"([A-Za-z0-9_]+)\(\s*(?:StatsProcConfig|ProcStatBonusConfig)\s*\{[^{}]*\bItemID\s*:\s*"
+        + str(target_id)
+        + r"\b",
+        re.S,
+    )
     m2 = pat_cfg.search(go_txt)
     if m2:
         open_p = go_txt.find("(", m2.start())
@@ -685,7 +694,11 @@ def parse_proc_numbers(proc_lines):
     for pl in proc_lines:
         cleaned = re.sub(r"\b(?:for|every|within)\s+\d+(?:\.\d+)?\s*sec(?:onds?)?\b", "", pl, flags=re.I)
         cleaned = re.sub(r"\bup to\s+\d+\s*times?\b", "", cleaned, flags=re.I)
-        for m in re.finditer(r"(?:by|for|grant|gain|deal|dealing|absorbing|restores|spell power by|attack power by|rating by)\s+(?:up to\s+)?(\d+(?:\.\d+)?)(?:\s+to\s+(\d+(?:\.\d+)?))?", cleaned, re.I):
+        for m in re.finditer(
+            r"(?:by|for|grant|gain|deal|dealing|absorbing|restores|spell power by|attack power by|rating by)\s+(?:up to\s+)?(\d+(?:\.\d+)?)(?:\s+to\s+(\d+(?:\.\d+)?))?",
+            cleaned,
+            re.I,
+        ):
             v1 = int(float(m.group(1)))
             if v1 >= 5:
                 nums.append(v1)
@@ -713,9 +726,18 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
         blk = find_item_effect_block(combined_wotlk_go, base_id)
         if not blk:
             continue
+
         dump_nums = parse_proc_numbers(info["proc_lines"])
-        blk_no_dur = re.sub(r"time\.(?:Second|Millisecond)\s*\*\s*\d+|\bMaxStacks\s*:\s*\d+", "", blk)
-        go_nums = [int(x) for x in re.findall(r"(?<![A-Za-z0-9_])(\d{1,5})(?![A-Za-z0-9_])", blk_no_dur) if int(x) != base_id and int(x) >= 5]
+        blk_no_dur = re.sub(
+            r"time\.(?:Second|Millisecond)\s*\*\s*\d+|\b(?:MaxStacks|PPM|ProcChance)\s*:\s*\d+",
+            "",
+            blk,
+        )
+        go_nums = [
+            int(x)
+            for x in re.findall(r"(?<![A-Za-z0-9_])(\d{1,5})(?![A-Za-z0-9_])", blk_no_dur)
+            if int(x) != base_id and int(x) >= 5
+        ]
 
         patched_blk = re.sub(
             r"(\(\s*|\bItemID\s*:\s*)" + str(base_id) + r"\b",
@@ -729,8 +751,8 @@ if os.path.isdir("sim/common/wotlk") and proc_overrides:
             patched_blk,
         )
         patched_blk = re.sub(
-            r'(ActionID\s*:\s*core\.ActionID\s*\{\s*ItemID\s*:\s*)' + str(base_id) + r'\b',
-            lambda m: f'{m.group(1)}{new_id}',
+            r'(ActionID\s*:\s*core\.ActionID\s*\{\s*(?:ItemID|SpellID)\s*:\s*)\d+\b',
+            f'ActionID: core.ActionID{{ItemID: {new_id}',
             patched_blk,
         )
         for g_val, d_val in zip(go_nums, dump_nums):
